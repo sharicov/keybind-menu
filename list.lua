@@ -41,7 +41,12 @@ hl = any()
 hl.bind = function(keys, action) rows[#rows + 1] = { keys, action } end
 hl.dsp = {
   exec_cmd = function(c) c = tostring(c); return { label = "Run: " .. c, cmd = c } end,
-  global   = function(n) return "Caelestia: " .. (tostring(n):gsub("^caelestia:", "")) end,
+  -- Lua-era hyprctl takes a Lua expression, so global shortcuts can be triggered directly
+  global   = function(n)
+    n = tostring(n)
+    return { label = "Caelestia: " .. (n:gsub("^caelestia:", "")),
+             cmd = "hyprctl dispatch 'hl.dsp.global(\"" .. n .. "\")'" }
+  end,
   focus    = function(a) if a.direction then return "Focus window " .. a.direction end return ws(a.workspace) end,
   window = {
     move = function(a)
