@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+# keybind-menu: searchable, human-readable Hyprland keybind menu.
+# Enter/click on an item runs it. `keybind-menu --list` prints the table instead.
+set -u
+LIST="${XDG_DATA_HOME:-$HOME/.local/share}/keybind-menu/list.lua"
+[[ -f $LIST ]] || LIST="$(dirname "$(readlink -f "$0")")/share/list.lua"
+
+data=$(lua "$LIST") || exit 1
+if [[ -z $data ]]; then
+    notify-send "keybind-menu" "No keybinds found" 2>/dev/null
+    exit 1
+fi
+
+disp=$(printf '%s\n' "$data" | cut -f1,2 | column -t -s$'\t')
+
+if [[ ${1:-} == --list ]]; then
+    printf '%s\n' "$disp"
+    exit 0
+fi
+
+choice=$(printf '%s\n' "$disp" | wofi --dmenu -i --width 800 --prompt "Keybinds") || exit 0
+[[ -n $choice ]] || exit 0
+
+n=$(printf '%s\n' "$disp" | grep -nxF -- "$choice" | head -1 | cut -d: -f1)
+[[ -n $n ]] || exit 0
+row=$(printf '%s\n' "$data" | sed -n "${n}p")
+key=$(printf '%s' "$row" | cut -f3)
+cmd=$(printf '%s' "$row" | cut -f4)
+
+# 1) command binds: run the command directly
+if [[ -n $cmd ]]; then
+    setsid -f sh -c "$cmd" >/dev/null 2>&1
+    exit 0
+fi
+
+# 2) everything else: replay the key combo with wtype (best effort)
+sleep 0.15   # let focus return to the previous window
+args=(); release=(); k=""
+IFS='+' read -ra parts <<<"$key"
+for p in "${parts[@]}"; do
+    p=${p//[[:space:]]/}
+    case ${p,,} in
+        super)  args+=(-M logo);  release=(-m logo  "${release[@]}") ;;
+        ctrl)   args+=(-M ctrl);  release=(-m ctrl  "${release[@]}") ;;
+        alt)    args+=(-M alt);   release=(-m alt   "${release[@]}") ;;
+        shift)  args+=(-M shift); release=(-m shift "${release[@]}") ;;
+        mouse:*|super_l|super_r|code:*)
+            notify-send "keybind-menu" "Can't trigger '$key' from the menu" 2>/dev/null
+            exit 0 ;;
+        left|right|up|down|escape|return|tab|backspace|delete|home|end|print|insert|page_up|page_down|caps_lock|num_lock)
+            k=$(sed -E 's/(^|_)(.)/\1\U\2/g' <<<"${p,,}") ;;
+        *) k=$p ;;
+    esac
+done
+[[ -n $k ]] && wtype "${args[@]}" -k "$k" "${release[@]}"
