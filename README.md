@@ -30,20 +30,46 @@ Type to filter, then press Enter or click an item to run it.
 
 ## Install
 
+Download the repo (clone it, or **Code > Download ZIP** and unzip it), open a terminal in that folder, and run:
+
 ```bash
-git clone https://github.com/<your-username>/keybind-menu.git
-cd keybind-menu
-./install.sh
+bash install.sh
 ```
 
-`install.sh` offers to install missing packages with pacman, copies the files to `~/.local/bin` and `~/.local/share/keybind-menu`, and adds `SUPER + ALT + K` to `~/.config/caelestia/hypr-user.lua`. Pass `--no-bind` to skip the keybind.
+Use `bash install.sh` rather than `./install.sh`: GitHub zips and web uploads drop the executable bit, and `bash` doesn't need it.
+
+The installer works from wherever you put the files (the downloaded folder or the extracted zip) and:
+
+1. Checks for `lua`, `wofi` and `wtype`, and offers to install missing ones with pacman.
+2. Copies the launcher to `~/.local/bin/keybind-menu` and `list.lua` to `~/.local/share/keybind-menu/`.
+3. Adds `~/.local/bin` to your PATH for your login shell, unless it is already there:
+
+   | Shell | What it does |
+   | --- | --- |
+   | fish | `fish_add_path ~/.local/bin` (saved across reboots) |
+   | zsh | appends an `export PATH=...` line to `~/.zshrc` (or `$ZDOTDIR/.zshrc`) |
+   | bash | appends an `export PATH=...` line to `~/.bashrc` |
+   | sh, dash, ksh | appends an `export PATH=...` line to `~/.profile` |
+   | anything else | tells you to add it yourself; the keybind works without it |
+
+4. Adds `SUPER + ALT + K` to `~/.config/caelestia/hypr-user.lua` and reloads Hyprland.
+
+Options:
+
+```text
+--no-bind       skip the keybind
+--no-path       don't touch your shell's PATH
+--shell NAME    set up PATH for NAME (fish, zsh, bash, sh) instead of your login shell
+```
+
+`list.lua` may sit next to `install.sh` or inside a `share/` folder; both layouts work. Re-running the installer is safe: it won't duplicate the PATH line or the keybind.
 
 ### Manual install
 
 ```bash
 sudo pacman -S --needed lua wofi wtype
 install -Dm755 keybind-menu ~/.local/bin/keybind-menu
-install -Dm644 share/list.lua ~/.local/share/keybind-menu/list.lua
+install -Dm644 list.lua ~/.local/share/keybind-menu/list.lua
 ```
 
 Add the keybind to your Hyprland Lua config (for Caelestia, `~/.config/caelestia/hypr-user.lua`, which updates don't overwrite):
@@ -52,17 +78,7 @@ Add the keybind to your Hyprland Lua config (for Caelestia, `~/.config/caelestia
 hl.bind("SUPER + ALT + K", hl.dsp.exec_cmd(os.getenv("HOME") .. "/.local/bin/keybind-menu"))
 ```
 
-Then reload with `hyprctl reload`.
-
-### fish shell
-
-If `keybind-menu` isn't found in a terminal, add `~/.local/bin` to fish's path once (it is saved across reboots):
-
-```fish
-fish_add_path ~/.local/bin
-```
-
-Hyprland binds don't depend on this because the bind uses the full path.
+Then run `hyprctl reload`. In fish, add the path once with `fish_add_path ~/.local/bin`.
 
 ## Usage
 
@@ -82,7 +98,7 @@ How clicking works:
 
 ## Customize
 
-- **Labels for special-workspace toggles:** edit the `names = { ... }` table in `share/list.lua` (installed copy: `~/.local/share/keybind-menu/list.lua`).
+- **Labels for special-workspace toggles:** edit the `names = { ... }` table in `list.lua` (installed copy: `~/.local/share/keybind-menu/list.lua`).
 - **Mouse button names:** `pretty()` in `list.lua` renames `mouse:272/273/274`.
 - **Different keybinds file:** set `KEYBINDS_FILE=/path/to/keybinds.lua` (default: `~/.config/hypr/hyprland/keybinds.lua`).
 - **Menu appearance:** wofi reads `~/.config/wofi/config` and `~/.config/wofi/style.css`.
@@ -104,6 +120,8 @@ How clicking works:
 ## Troubleshooting
 
 - **Nothing happens on the shortcut:** run `keybind-menu` in a terminal. If it says the file isn't executable, run `chmod +x ~/.local/bin/keybind-menu`.
+- **`list.lua not found` from the installer:** the browser may have renamed a download (for example `list (1).lua`). Rename it back and rerun.
+- **`keybind-menu: command not found`:** open a new terminal so the PATH change applies (or `source` the file the installer named).
 - **`keybinds.lua failed: ...`:** open an issue with the error; the stub probably needs another function.
 - **Check the bind is registered:** `hyprctl binds | grep -A8 "key: K"` and `hyprctl configerrors`.
 - **Clipboard/emoji items don't work:** Caelestia launches `fuzzel` for those. If `fuzzel` fails to start (for example a `libresvg` version mismatch after a partial Arch update), that's a package problem and is unrelated to keybind-menu.
@@ -111,10 +129,10 @@ How clicking works:
 ## Uninstall
 
 ```bash
-./uninstall.sh
+bash uninstall.sh
 ```
 
-This removes the installed files and the keybind line from `hypr-user.lua`.
+This removes the installed files, the keybind line from `hypr-user.lua`, and the PATH line the installer added to `.bashrc`, `.zshrc` or `.profile`. On fish, `~/.local/bin` stays on the saved path, which is harmless.
 
 ## License
 

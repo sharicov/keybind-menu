@@ -3,7 +3,10 @@
 # Enter/click on an item runs it. `keybind-menu --list` prints the table instead.
 set -u
 LIST="${XDG_DATA_HOME:-$HOME/.local/share}/keybind-menu/list.lua"
-[[ -f $LIST ]] || LIST="$(dirname "$(readlink -f "$0")")/share/list.lua"
+SELF="$(dirname "$(readlink -f "$0")")"
+if [[ ! -f $LIST ]]; then
+    for c in "$SELF/list.lua" "$SELF/share/list.lua"; do [[ -f $c ]] && LIST=$c && break; done
+fi
 
 data=$(lua "$LIST") || exit 1
 if [[ -z $data ]]; then
