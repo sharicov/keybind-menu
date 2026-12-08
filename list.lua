@@ -1,23 +1,101 @@
--- list.lua: runs your real Hyprland keybinds.lua against a fake `hl` and prints one
--- line per shortcut:  display key <TAB> label <TAB> raw key <TAB> command (if any)
+-- list.lua (keybind-menu v2)
+--
+--   lua list.lua                  print every shortcut, one per line (TSV):
+--                                 display key, label, raw key, command, flags, state
+--                                 state: base (from keybinds.lua) | custom (added) | changed (edited/moved)
+--   lua list.lua check KEY        is KEY free?  exit 0 = free, 1 = in use, 2 = invalid
+--   lua list.lua set KEY CMD      change the app/command of an existing shortcut
+--   lua list.lua move OLD NEW     change the key of an existing command shortcut
+--   lua list.lua add KEY CMD      add a new shortcut
+--   lua list.lua reset KEY        undo your change to KEY (or remove a shortcut you added)
+--   lua list.lua reset-all        drop every custom change (keeps the keybind-menu launcher bind)
+--   lua list.lua init|gen         (re)write custom.lua from custom.tsv
+--
+-- Your edits live in ~/.config/keybind-menu/custom.tsv. Every change regenerates
+-- ~/.config/keybind-menu/custom.lua, which Hyprland loads after your normal config
+-- (it unbinds the old key and binds the new one). keybinds.lua itself is never touched.
+
 local home = os.getenv("HOME")
-local base = (os.getenv("XDG_CONFIG_HOME") or (home .. "/.config")) .. "/hypr/"
+local cfg_home = os.getenv("XDG_CONFIG_HOME") or (home .. "/.config")
+local base = cfg_home .. "/hypr/"
 package.path = base .. "?.lua;" .. base .. "hyprland/?.lua;" .. package.path
 local keybinds_file = os.getenv("KEYBINDS_FILE") or (base .. "hyprland/keybinds.lua")
+local store_dir = cfg_home .. "/keybind-menu/"
+local STORE = os.getenv("KEYBIND_MENU_STORE") or (store_dir .. "custom.tsv")
+local GEN = os.getenv("KEYBIND_MENU_LUA") or (store_dir .. "custom.lua")
+local FORCE = os.getenv("KBM_FORCE") == "1"
 
-local function norm(k) return (k:gsub("%s+", ""):lower()) end
-local function any()
-  return setmetatable({}, { __index = function() return any() end, __call = function() return any() end })
-end
+local function fail(msg, code) io.stderr:write(msg .. "\n"); os.exit(code or 1) end
+local function sh(s) return "'" .. tostring(s):gsub("'", "'\\''") .. "'" end
+local function dirname(p) return (p:gsub("/[^/]*$", "")) end
+local function trim(s) return (s:gsub("^%s+", ""):gsub("%s+$", "")) end
 local function clean(s) return (tostring(s):gsub("[\t\r\n]", " ")) end
-local function pretty(k)
+local function split_tab(line)
+  local t = {}
+  for field in (line .. "\t"):gmatch("(.-)\t") do t[#t + 1] = field end
+  return t
+end
+
+---------------------------------------------------------------------------
+-- Key parsing: "Super+shift + F1" -> canonical form used for comparisons
+---------------------------------------------------------------------------
+local MODS = { super = "super", mod4 = "super", win = "super", windows = "super", logo = "super", meta = "super",
+               ctrl = "ctrl", control = "ctrl", alt = "alt", mod1 = "alt", shift = "shift" }
+local ORDER = { "super", "ctrl", "alt", "shift" }
+local PRETTY_MOD = { super = "SUPER", ctrl = "CTRL", alt = "ALT", shift = "SHIFT" }
+local KEY_FIX = { enter = "Return", esc = "Escape" }               -- friendlier typing
+local KEY_SAME = { prior = "page_up", next = "page_down" }         -- same key, two names
+
+local function parse_key(k)
+  if type(k) ~= "string" or not k:match("%S") then return nil, "No shortcut given." end
+  local mods, key = {}, nil
+  for piece in (k .. "+"):gmatch("([^+]*)%+") do
+    local part = trim(piece)
+    if part == "" then return nil, "'" .. k .. "' is not a valid shortcut (empty part). Example: SUPER + SHIFT + F1" end
+    local m = MODS[part:lower()]
+    if m then mods[m] = true
+    else
+      if key then return nil, "'" .. k .. "' has more than one non-modifier key." end
+      key = part
+    end
+  end
+  if not key then return nil, "'" .. k .. "' has no key, only modifiers." end
+  if not key:match("^[%w_:]+$") then return nil, "'" .. key .. "' is not a valid key name." end
+  key = KEY_FIX[key:lower()] or key
+  if #key == 1 or key:match("^[fF]%d+$") then key = key:upper() end   -- cosmetic: K, F1
+  return { mods = mods, key = key, mouse = key:lower():match("^mouse") ~= nil }
+end
+
+local function canon(p)
+  local t = {}
+  for _, m in ipairs(ORDER) do if p.mods[m] then t[#t + 1] = m end end
+  local k = p.key:lower()
+  t[#t + 1] = KEY_SAME[k] or k
+  return table.concat(t, "+")
+end
+
+local function pretty_key(p)
+  local t = {}
+  for _, m in ipairs(ORDER) do if p.mods[m] then t[#t + 1] = PRETTY_MOD[m] end end
+  t[#t + 1] = p.key
+  return table.concat(t, " + ")
+end
+
+local function modifier_optional(p)
+  if next(p.mods) then return true end
+  local k = p.key:lower()
+  return k:match("^f%d+$") or k:match("^xf86") or k == "print" or k == "pause" or k == "scroll_lock"
+end
+
+---------------------------------------------------------------------------
+-- Loading your real keybinds.lua against a fake Hyprland API (as in v1)
+---------------------------------------------------------------------------
+local function display_key(k)
   k = k:gsub("mouse:272", "left mouse button")
        :gsub("mouse:273", "right mouse button")
        :gsub("mouse:274", "middle mouse button")
   return k
 end
-
-local rows, rev = {}, {}
 
 local function humanize(name)
   name = name:gsub("^kb", ""):gsub("(%l)(%u)", "%1 %2")
@@ -36,87 +114,363 @@ local function mv(w)
   return m[w] or ("Move window to workspace " .. tostring(w))
 end
 
--- Fake Hyprland API: dispatchers return a label (or {label, cmd} for exec_cmd)
-hl = any()
-hl.bind = function(keys, action) rows[#rows + 1] = { keys, action } end
-hl.dsp = {
-  exec_cmd = function(c) c = tostring(c); return { label = "Run: " .. c, cmd = c } end,
-  -- Lua-era hyprctl takes a Lua expression, so global shortcuts can be triggered directly
-  global   = function(n)
-    n = tostring(n)
-    return { label = "Caelestia: " .. (n:gsub("^caelestia:", "")),
-             cmd = "hyprctl dispatch 'hl.dsp.global(\"" .. n .. "\")'" }
-  end,
-  focus    = function(a) if a.direction then return "Focus window " .. a.direction end return ws(a.workspace) end,
-  window = {
-    move = function(a)
-      a = a or {}
-      if a.direction then return "Move window " .. a.direction end
-      if a.out_of_group then return "Move window out of group" end
-      return mv(a.workspace)
-    end,
-    cycle_next = function(a) return (a and a.next == false) and "Focus previous window" or "Focus next window" end,
-    drag = function() return "Drag window" end,
-    resize = function() return "Resize window" end,
-    center = function() return "Center window" end,
-    pin = function() return "Pin window" end,
-    float = function() return "Toggle floating" end,
-    close = function() return "Close window" end,
-    fullscreen = function(a) return (a and a.mode == "maximized") and "Maximize window (keep borders)" or "Fullscreen" end,
-  },
-  group = {
-    next = function() return "Next window in group" end,
-    prev = function() return "Previous window in group" end,
-    toggle = function() return "Toggle window group" end,
-    lock = function() return "Lock group" end,
-  },
-}
+local function any()
+  return setmetatable({}, { __index = function() return any() end, __call = function() return any() end })
+end
 
--- Fake Caelestia helper module (utils.functions)
-package.preload["utils.functions"] = function()
-  -- EDIT HERE: friendly names for Caelestia's special workspaces
-  local names = { specialws = "special workspace", sysmon = "system monitor (btop)",
-                  music = "music workspace", communication = "communication workspace", todo = "todo workspace" }
-  return {
-    wsaction = function(kind, grp, i)
-      local g = grp == "group" and " group" or ""
-      if kind == "focus" then return "Go to workspace" .. g .. " " .. i end
-      if kind == "move_silent" then return "Move window to workspace " .. i .. " (stay here)" end
-      return "Move window to workspace" .. g .. " " .. i
+-- flat { flag = true/number } table -> Lua literal, so moved binds keep their flags
+local function ser(t)
+  if type(t) ~= "table" then return "" end
+  local parts = {}
+  for k, v in pairs(t) do
+    if type(k) == "string" and k:match("^[%a_][%w_]*$") and (type(v) == "boolean" or type(v) == "number") then
+      parts[#parts + 1] = k .. " = " .. tostring(v)
+    end
+  end
+  table.sort(parts)
+  if #parts == 0 then return "" end
+  return "{ " .. table.concat(parts, ", ") .. " }"
+end
+
+local function load_base()
+  local rows, rev = {}, {}
+  KBM_FAKE = true   -- custom.lua checks this and does nothing while we are only listing
+
+  hl = any()
+  hl.bind = function(keys, action, opts) rows[#rows + 1] = { keys, action, opts = opts } end
+  -- same semantics as Hyprland: exact key text, removes everything registered before
+  hl.unbind = function(k)
+    for i = #rows, 1, -1 do if rows[i][1] == k then table.remove(rows, i) end end
+  end
+  hl.dsp = {
+    exec_cmd = function(c) c = tostring(c); return { label = "Run: " .. c, cmd = c } end,
+    global   = function(n)
+      n = tostring(n)
+      return { label = "Caelestia: " .. (n:gsub("^caelestia:", "")),
+               cmd = "hyprctl dispatch 'hl.dsp.global(\"" .. n .. "\")'" }
     end,
-    toggle = function(n) return "Toggle " .. (names[n] or n) end,
-    resize_active_window = function(dx, dy)
-      if dx ~= 0 then return dx < 0 and "Shrink window width" or "Grow window width" end
-      return dy < 0 and "Shrink window height" or "Grow window height"
-    end,
-    resize_by_screen = function() return {} end,
-    move_actions = function() return nil end,
+    focus    = function(a) if a.direction then return "Focus window " .. a.direction end return ws(a.workspace) end,
+    window = {
+      move = function(a)
+        a = a or {}
+        if a.direction then return "Move window " .. a.direction end
+        if a.out_of_group then return "Move window out of group" end
+        return mv(a.workspace)
+      end,
+      cycle_next = function(a) return (a and a.next == false) and "Focus previous window" or "Focus next window" end,
+      drag = function() return "Drag window" end,
+      resize = function() return "Resize window" end,
+      center = function() return "Center window" end,
+      pin = function() return "Pin window" end,
+      float = function() return "Toggle floating" end,
+      close = function() return "Close window" end,
+      fullscreen = function(a) return (a and a.mode == "maximized") and "Maximize window (keep borders)" or "Fullscreen" end,
+    },
+    group = {
+      next = function() return "Next window in group" end,
+      prev = function() return "Previous window in group" end,
+      toggle = function() return "Toggle window group" end,
+      lock = function() return "Lock group" end,
+    },
   }
-end
 
-local ok, err = pcall(dofile, keybinds_file)
-if not ok then io.stderr:write("keybinds.lua failed: " .. tostring(err) .. "\n") end
-
--- Fallback labels for binds whose action is a custom Lua function:
--- derive them from the variable name (vars.kbNormalizeWindow -> "Normalize window")
-local function walk(v, name)
-  if type(v) == "string" then rev[norm(v)] = name
-  elseif type(v) == "table" then for _, x in pairs(v) do walk(x, name) end end
-end
-local okv, vars = pcall(require, "variables")
-if okv and type(vars) == "table" then
-  for k, v in pairs(vars) do
-    if type(k) == "string" and k:match("^kb") then walk(v, k) end
+  package.preload["utils.functions"] = function()
+    -- EDIT HERE: friendly names for Caelestia's special workspaces
+    local names = { specialws = "special workspace", sysmon = "system monitor (btop)",
+                    music = "music workspace", communication = "communication workspace", todo = "todo workspace" }
+    return {
+      wsaction = function(kind, grp, i)
+        local g = grp == "group" and " group" or ""
+        if kind == "focus" then return "Go to workspace" .. g .. " " .. i end
+        if kind == "move_silent" then return "Move window to workspace " .. i .. " (stay here)" end
+        return "Move window to workspace" .. g .. " " .. i
+      end,
+      toggle = function(n) return "Toggle " .. (names[n] or n) end,
+      resize_active_window = function(dx, dy)
+        if dx ~= 0 then return dx < 0 and "Shrink window width" or "Grow window width" end
+        return dy < 0 and "Shrink window height" or "Grow window height"
+      end,
+      resize_by_screen = function() return {} end,
+      move_actions = function() return nil end,
+    }
   end
+
+  local ok, err = pcall(dofile, keybinds_file)
+  if not ok then io.stderr:write("keybinds.lua failed: " .. tostring(err) .. "\n") end
+
+  -- optional extra files (colon separated), e.g. KEYBIND_MENU_EXTRA=~/.config/caelestia/hypr-user.lua
+  for f in (os.getenv("KEYBIND_MENU_EXTRA") or ""):gmatch("[^:]+") do
+    local okx, errx = pcall(dofile, f)
+    if not okx then io.stderr:write(f .. " failed: " .. tostring(errx) .. "\n") end
+  end
+
+  local function walk(v, name)
+    if type(v) == "string" then rev[v:gsub("%s+", ""):lower()] = name
+    elseif type(v) == "table" then for _, x in pairs(v) do walk(x, name) end end
+  end
+  local okv, vars = pcall(require, "variables")
+  if okv and type(vars) == "table" then
+    for k, v in pairs(vars) do
+      if type(k) == "string" and k:match("^kb") then walk(v, k) end
+    end
+  end
+
+  local entries = {}
+  for _, r in ipairs(rows) do
+    local a, label, cmd = r[2], nil, ""
+    if type(a) == "table" then label, cmd = a.label, a.cmd
+    elseif type(a) == "string" then label = a
+    else
+      local n = rev[r[1]:gsub("%s+", ""):lower()]
+      label = n and humanize(n) or "Custom action"
+    end
+    entries[#entries + 1] = {
+      raw = r[1], label = clean(label or "Custom action"), cmd = clean(cmd or ""),
+      flags = ser(r.opts), from = "", state = "base", base = true,
+      mouse = tostring(r[1]):lower():match("mouse:") ~= nil or (type(r.opts) == "table" and r.opts.mouse == true),
+    }
+  end
+  return entries
 end
 
-for _, r in ipairs(rows) do
-  local a, label, cmd = r[2], nil, ""
-  if type(a) == "table" then label, cmd = a.label, a.cmd
-  elseif type(a) == "string" then label = a
-  else
-    local n = rev[norm(r[1])]
-    label = n and humanize(n) or "Custom action"
+---------------------------------------------------------------------------
+-- Your saved changes (custom.tsv):  U<TAB>key   |   B<TAB>key<TAB>cmd<TAB>flags<TAB>from
+---------------------------------------------------------------------------
+local function load_ops()
+  local ops = {}
+  local f = io.open(STORE, "r")
+  if not f then return ops end
+  for line in f:lines() do
+    if line:match("%S") and not line:match("^#") then
+      local t = split_tab(line)
+      if t[1] == "U" and t[2] then ops[#ops + 1] = { op = "U", key = t[2] }
+      elseif t[1] == "B" and t[2] and t[3] then
+        ops[#ops + 1] = { op = "B", key = t[2], cmd = t[3], flags = t[4] or "", from = t[5] or "" }
+      end
+    end
   end
-  print(clean(pretty(r[1])) .. "\t" .. clean(label) .. "\t" .. clean(r[1]) .. "\t" .. clean(cmd))
+  f:close()
+  return ops
+end
+
+local function gen_lua(ops)
+  local out = {
+    "-- Generated by keybind-menu. Change shortcuts with keybind-menu, not by hand.",
+    "if KBM_FAKE then return end",
+  }
+  for _, o in ipairs(ops) do
+    if o.op == "U" then
+      out[#out + 1] = string.format("hl.unbind(%q)", o.key)
+    else
+      local flags = o.flags:match("^{[%w_%s=,]*}$") and (", " .. o.flags) or ""
+      out[#out + 1] = string.format("hl.bind(%q, hl.dsp.exec_cmd(%q)%s)", o.key, o.cmd, flags)
+    end
+  end
+  return table.concat(out, "\n") .. "\n"
+end
+
+local function write_file(path, text)
+  os.execute("mkdir -p " .. sh(dirname(path)))
+  local tmp = path .. ".tmp"
+  local f, err = io.open(tmp, "w")
+  if not f then fail("Can't write " .. path .. ": " .. tostring(err)) end
+  f:write(text); f:close()
+  os.rename(tmp, path)
+end
+
+local function save_ops(ops)
+  local t = { "# keybind-menu custom shortcuts. Managed by keybind-menu; U = unbind, B = bind (key, command, flags, original key)" }
+  for _, o in ipairs(ops) do
+    if o.op == "U" then t[#t + 1] = "U\t" .. o.key
+    else t[#t + 1] = table.concat({ "B", o.key, o.cmd, o.flags or "", o.from or "" }, "\t") end
+  end
+  write_file(STORE, table.concat(t, "\n") .. "\n")
+  write_file(GEN, gen_lua(ops))
+end
+
+local function drop(ops, pred)
+  local r = {}
+  for _, o in ipairs(ops) do if not pred(o) then r[#r + 1] = o end end
+  return r
+end
+local function has_unbind(ops, key)
+  for _, o in ipairs(ops) do if o.op == "U" and o.key == key then return true end end
+  return false
+end
+
+-- effective list = keybinds.lua, then your saved changes applied on top
+local function effective(ops)
+  local entries = load_base()
+  local unbound = {}
+  for _, o in ipairs(ops) do
+    if o.op == "U" then
+      unbound[o.key] = true
+      for i = #entries, 1, -1 do if entries[i].raw == o.key then table.remove(entries, i) end end
+    else
+      local changed = (o.from ~= "") or unbound[o.key]
+      entries[#entries + 1] = {
+        raw = o.key, cmd = o.cmd, flags = o.flags, from = o.from, base = false, mouse = false,
+        label = "Run: " .. o.cmd .. "  [custom]", state = changed and "changed" or "custom",
+      }
+    end
+  end
+  return entries
+end
+
+---------------------------------------------------------------------------
+-- Conflict check: keybinds.lua + your changes + what Hyprland really has bound
+---------------------------------------------------------------------------
+local function live_binds()
+  local res = {}
+  local p = io.popen("hyprctl binds -j 2>/dev/null")
+  if not p then return res end
+  local s = p:read("a") or ""
+  p:close()
+  local function bit(n, v) return math.floor(n / v) % 2 == 1 end
+  for obj in s:gmatch("%b{}") do
+    local mm = tonumber(obj:match('"modmask"%s*:%s*(%d+)'))
+    local key = obj:match('"key"%s*:%s*"([^"]*)"')
+    local submap = obj:match('"submap"%s*:%s*"([^"]*)"') or ""
+    if mm and key and key ~= "" and submap == "" then
+      local mods = {}
+      if bit(mm, 64) then mods.super = true end
+      if bit(mm, 4) then mods.ctrl = true end
+      if bit(mm, 8) then mods.alt = true end
+      if bit(mm, 1) then mods.shift = true end
+      local what = obj:match('"dispatcher"%s*:%s*"([^"]*)"') or "an existing bind"
+      res[#res + 1] = { c = canon({ mods = mods, key = key }), what = what }
+    end
+  end
+  return res
+end
+
+local function conflict(c, entries)
+  for _, e in ipairs(entries) do
+    local q = parse_key(e.raw)
+    if q and canon(q) == c then
+      return "'" .. e.raw .. "' is already used by: " .. e.label:gsub("  %[custom%]$", "")
+    end
+  end
+  for _, l in ipairs(live_binds()) do
+    if l.c == c then return "That combination is already bound in the running Hyprland (" .. l.what .. ")." end
+  end
+  return nil
+end
+
+local function find(entries, keystr)
+  local p, err = parse_key(keystr)
+  if not p then fail(err, 2) end
+  local c = canon(p)
+  for i = #entries, 1, -1 do
+    local q = parse_key(entries[i].raw)
+    if q and canon(q) == c then return entries[i] end
+  end
+  fail("No shortcut '" .. keystr .. "' found in the list.")
+end
+
+local function check_cmd(cmd)
+  cmd = trim(clean(cmd or ""))
+  if cmd == "" then fail("No command given.", 2) end
+  if FORCE or cmd:match("[|;&<>$`(]") then return cmd end
+  local tok
+  for w in cmd:gmatch("%S+") do if not w:find("=", 1, true) then tok = w; break end end
+  if tok and not tok:match("^~") then
+    local ok = os.execute("command -v " .. sh(tok) .. " >/dev/null 2>&1")
+    if not (ok == true or ok == 0) then
+      fail("'" .. tok .. "' was not found in your PATH. Check the spelling, or use --force to add it anyway.", 3)
+    end
+  end
+  return cmd
+end
+
+local function valid_new_key(keystr, entries)
+  local p, err = parse_key(keystr)
+  if not p then fail(err, 2) end
+  if p.mouse then fail("Mouse binds can't be created here.", 2) end
+  if not modifier_optional(p) then
+    fail("'" .. pretty_key(p) .. "' has no modifier; a bare key would stop you typing it anywhere. Add SUPER, CTRL, ALT or SHIFT.", 2)
+  end
+  local why = conflict(canon(p), entries)
+  if why then fail(why, 1) end
+  return p
+end
+
+---------------------------------------------------------------------------
+-- Commands
+---------------------------------------------------------------------------
+local name = arg[1] or "list"
+
+if name == "list" then
+  local entries = effective(load_ops())
+  for _, e in ipairs(entries) do
+    print(clean(display_key(e.raw)) .. "\t" .. e.label .. "\t" .. clean(e.raw) .. "\t" .. e.cmd .. "\t" .. e.flags .. "\t" .. e.state)
+  end
+
+elseif name == "check" then
+  local p, err = parse_key(arg[2])
+  if not p then fail(err, 2) end
+  local why = conflict(canon(p), effective(load_ops()))
+  if why then fail(why, 1) end
+  print(pretty_key(p) .. " is free.")
+
+elseif name == "add" then
+  local ops = load_ops()
+  local entries = effective(ops)
+  local p = valid_new_key(arg[2], entries)
+  local cmd = check_cmd(arg[3])
+  ops[#ops + 1] = { op = "B", key = pretty_key(p), cmd = cmd, flags = "", from = "" }
+  save_ops(ops)
+  print("Added " .. pretty_key(p) .. " -> " .. cmd)
+
+elseif name == "set" then
+  local ops = load_ops()
+  local e = find(effective(ops), arg[2])
+  if e.mouse then fail("Mouse binds can't be edited here.") end
+  local cmd = check_cmd(arg[3])
+  local had_u = has_unbind(ops, e.raw)
+  ops = drop(ops, function(o) return o.op == "B" and o.key == e.raw end)
+  if e.base and not had_u then ops[#ops + 1] = { op = "U", key = e.raw } end
+  ops[#ops + 1] = { op = "B", key = e.raw, cmd = cmd, flags = e.flags, from = e.from }
+  save_ops(ops)
+  local note = (e.base and e.cmd == "") and (" (replaced built-in action: " .. e.label .. ")") or ""
+  print(e.raw .. " now runs: " .. cmd .. note)
+
+elseif name == "move" then
+  local ops = load_ops()
+  local entries = effective(ops)
+  local e = find(entries, arg[2])
+  if e.mouse then fail("Mouse binds can't be moved here.") end
+  if e.cmd == "" then
+    fail("'" .. e.raw .. "' (" .. e.label .. ") is a built-in action, not a plain command, so its key can't be moved. "
+      .. "You can still replace what it does with a command (--set).")
+  end
+  local p = valid_new_key(arg[3], entries)
+  local had_u = has_unbind(ops, e.raw)
+  local origin = e.from ~= "" and e.from or ((e.base or had_u) and e.raw or "")
+  ops = drop(ops, function(o) return o.op == "B" and o.key == e.raw end)
+  if e.base and not had_u then ops[#ops + 1] = { op = "U", key = e.raw } end
+  ops[#ops + 1] = { op = "B", key = pretty_key(p), cmd = e.cmd, flags = e.flags, from = origin }
+  save_ops(ops)
+  print(e.cmd .. " moved: " .. e.raw .. " -> " .. pretty_key(p))
+
+elseif name == "reset" then
+  local ops = load_ops()
+  local e = find(effective(ops), arg[2])
+  if e.state == "base" then fail("'" .. e.raw .. "' has no custom changes to reset.") end
+  ops = drop(ops, function(o)
+    return (o.key == e.raw) or (e.from ~= "" and o.op == "U" and o.key == e.from)
+  end)
+  save_ops(ops)
+  print(e.state == "custom" and ("Removed shortcut " .. e.raw) or ("Reset " .. e.raw .. " to its default"))
+
+elseif name == "reset-all" then
+  local ops = drop(load_ops(), function(o) return not (o.op == "B" and o.cmd:match("keybind%-menu$")) end)
+  save_ops(ops)
+  print("All custom changes removed (the keybind-menu launcher shortcut was kept).")
+
+elseif name == "init" or name == "gen" then
+  save_ops(load_ops())
+
+else
+  fail("Unknown command: " .. name, 2)
 end

@@ -1,6 +1,14 @@
 #!/usr/bin/env bash
-# keybind-menu: searchable, human-readable Hyprland keybind menu.
-# Enter/click on an item runs it. `keybind-menu --list` prints the table instead.
+# keybind-menu v2: searchable Hyprland keybind menu that can also change, move and add shortcuts.
+#   keybind-menu                       open the menu
+#   keybind-menu --list                print the table
+#   keybind-menu --check "KEY"         is this key combination free?
+#   keybind-menu --set  "KEY" "CMD"    change the app/command of an existing shortcut
+#   keybind-menu --move "OLD" "NEW"    change the key of an existing command shortcut
+#   keybind-menu --add  "KEY" "CMD"    add a new shortcut
+#   keybind-menu --reset "KEY"         undo your change (or remove a shortcut you added)
+#   keybind-menu --reset-all           drop all custom changes
+#   add --force to skip the "is this command installed?" check
 set -u
 LIST="${XDG_DATA_HOME:-$HOME/.local/share}/keybind-menu/list.lua"
 SELF="$(dirname "$(readlink -f "$0")")"
@@ -8,51 +16,207 @@ if [[ ! -f $LIST ]]; then
     for c in "$SELF/list.lua" "$SELF/share/list.lua"; do [[ -f $c ]] && LIST=$c && break; done
 fi
 
-data=$(lua "$LIST") || exit 1
-if [[ -z $data ]]; then
-    notify-send "keybind-menu" "No keybinds found" 2>/dev/null
-    exit 1
-fi
+UI=0      # 1 while running from the wofi menu: messages also go to notifications
+FORCE=0
+ADD_LABEL="+  Add a new shortcut..."
+MANUAL_LABEL="Type a command manually..."
 
-disp=$(printf '%s\n' "$data" | cut -f1,2 | column -t -s$'\t')
+usage() { sed -n '2,12p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
 
-if [[ ${1:-} == --list ]]; then
-    printf '%s\n' "$disp"
-    exit 0
-fi
+say() {
+    printf '%s\n' "$*"
+    if ((UI)); then notify-send "keybind-menu" "$*" 2>/dev/null || true; fi
+}
 
-choice=$(printf '%s\n' "$disp" | wofi --dmenu -i --width 800 --prompt "Keybinds") || exit 0
-[[ -n $choice ]] || exit 0
+klua() { KBM_FORCE=$FORCE lua "$LIST" "$@"; }
 
-n=$(printf '%s\n' "$disp" | grep -nxF -- "$choice" | head -1 | cut -d: -f1)
-[[ -n $n ]] || exit 0
-row=$(printf '%s\n' "$data" | sed -n "${n}p")
-key=$(printf '%s' "$row" | cut -f3)
-cmd=$(printf '%s' "$row" | cut -f4)
+reload_hypr() {
+    command -v hyprctl >/dev/null 2>&1 || return 0
+    hyprctl reload >/dev/null 2>&1 || true
+    sleep 0.4
+    local errs
+    errs=$(hyprctl configerrors 2>/dev/null | grep -i 'keybind-menu' || true)
+    if [[ -n $errs ]]; then say "Hyprland reported errors in the generated config: $errs"; return 1; fi
+}
 
-# 1) command binds: run the command directly
-if [[ -n $cmd ]]; then
-    setsid -f sh -c "$cmd" >/dev/null 2>&1
-    exit 0
-fi
+# change KEY...: run a list.lua edit command, then reload Hyprland
+change() {
+    local out
+    if ! out=$(klua "$@" 2>&1); then say "$out"; return 1; fi
+    say "$out"
+    reload_hypr
+}
 
-# 2) everything else: replay the key combo with wtype (best effort)
-sleep 0.15   # let focus return to the previous window
-args=(); release=(); k=""
-IFS='+' read -ra parts <<<"$key"
-for p in "${parts[@]}"; do
-    p=${p//[[:space:]]/}
-    case ${p,,} in
-        super)  args+=(-M logo);  release=(-m logo  "${release[@]}") ;;
-        ctrl)   args+=(-M ctrl);  release=(-m ctrl  "${release[@]}") ;;
-        alt)    args+=(-M alt);   release=(-m alt   "${release[@]}") ;;
-        shift)  args+=(-M shift); release=(-m shift "${release[@]}") ;;
-        mouse:*|super_l|super_r|code:*)
-            notify-send "keybind-menu" "Can't trigger '$key' from the menu" 2>/dev/null
-            exit 0 ;;
-        left|right|up|down|escape|return|tab|backspace|delete|home|end|print|insert|page_up|page_down|caps_lock|num_lock)
-            k=$(sed -E 's/(^|_)(.)/\1\U\2/g' <<<"${p,,}") ;;
-        *) k=$p ;;
+# one line of typed input via wofi (no entries, so it returns what you typed)
+ask() { wofi --dmenu --width 800 --prompt "$1 (Enter confirms, Esc exits)" </dev/null; }
+
+# ask for a key combination until it is free; prints the accepted text
+ask_free_key() {
+    local prompt=$1 k why
+    while :; do
+        k=$(ask "$prompt") || return 1
+        [[ -n $k ]] || return 1
+        if why=$(klua check "$k" 2>&1); then printf '%s' "$k"; return 0; fi
+        prompt="$why  Try another (Esc cancels): "
+    done
+}
+
+run_row() {  # run_row KEY CMD
+    local key=$1 cmd=$2
+    # 1) command binds: run the command directly
+    if [[ -n $cmd ]]; then
+        setsid -f sh -c "$cmd" >/dev/null 2>&1
+        return 0
+    fi
+    # 2) everything else: replay the key combo with wtype (best effort)
+    sleep 0.15   # let focus return to the previous window
+    local args=() release=() k="" p
+    local -a parts
+    IFS='+' read -ra parts <<<"$key"
+    for p in "${parts[@]}"; do
+        p=${p//[[:space:]]/}
+        case ${p,,} in
+            super)  args+=(-M logo);  release=(-m logo  "${release[@]}") ;;
+            ctrl)   args+=(-M ctrl);  release=(-m ctrl  "${release[@]}") ;;
+            alt)    args+=(-M alt);   release=(-m alt   "${release[@]}") ;;
+            shift)  args+=(-M shift); release=(-m shift "${release[@]}") ;;
+            mouse:*|super_l|super_r|code:*)
+                say "Can't trigger '$key' from the menu"
+                return 0 ;;
+            left|right|up|down|escape|return|tab|backspace|delete|home|end|print|insert|page_up|page_down|caps_lock|num_lock)
+                k=$(sed -E 's/(^|_)(.)/\1\U\2/g' <<<"${p,,}") ;;
+            *) k=$p ;;
+        esac
+    done
+    [[ -n $k ]] && wtype "${args[@]}" -k "$k" "${release[@]}"
+}
+
+# Installed apps from .desktop files: "Name<TAB>command", sorted, one per name.
+# Terminal apps and hidden entries are left out (type those commands manually).
+list_apps() {
+    local d xd dirs=()
+    dirs+=("${XDG_DATA_HOME:-$HOME/.local/share}/applications")
+    IFS=: read -ra xd <<<"${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
+    for d in "${xd[@]}"; do dirs+=("$d/applications"); done
+    find -L "${dirs[@]}" -name '*.desktop' -print0 2>/dev/null | xargs -0 -r awk '
+        function emit() {
+            if (name != "" && cmd != "" && !skip) {
+                gsub(/%%/, "\001", cmd); gsub(/ ?%[a-zA-Z]/, "", cmd); gsub(/\001/, "%", cmd)
+                print name "\t" cmd
+            }
+        }
+        FNR == 1 { emit(); name = ""; cmd = ""; skip = 0; inmain = 0 }
+        /^\[/ { inmain = ($0 == "[Desktop Entry]"); next }
+        !inmain { next }
+        /^Name=/ && name == "" { name = substr($0, 6) }
+        /^Exec=/ && cmd == "" { cmd = substr($0, 6) }
+        /^(NoDisplay|Hidden|Terminal)=true/ { skip = 1 }
+        /^Type=/ && $0 != "Type=Application" { skip = 1 }
+        END { emit() }
+    ' | sort -f -t$'\t' -k1,1 -u
+}
+
+# pick_app TITLE: choose an installed app (type to filter; matches anywhere in the name or
+# command) or type a command by hand. Prints the command. With a very long app list it
+# first asks for 3+ letters to narrow it down, which keeps the menu fast.
+pick_app() {
+    local apps disp choice n q count cmd
+    apps=$(list_apps)
+    count=$(grep -c . <<<"$apps")
+    if ((count > ${KEYBIND_MENU_APP_LIST_MAX:-250})); then
+        while :; do
+            q=$(ask "$1: type 3+ letters from the app name (anywhere in it)") || return 1
+            ((${#q} >= 3)) && break
+        done
+        apps=$(Q=$q awk -F'\t' '{ if (index(tolower($1), tolower(ENVIRON["Q"])) || index(tolower($2), tolower(ENVIRON["Q"]))) print }' <<<"$apps")
+        [[ -n $apps ]] || { say "No installed app matches '$q'"; return 1; }
+    fi
+    disp=$(printf '%s\n' "$apps" | column -t -s$'\t')
+    choice=$({ printf '%s\n' "$MANUAL_LABEL"; printf '%s\n' "$disp"; } \
+        | wofi --dmenu -i --width 800 --prompt "$1 - type part of the app name, double-click to pick, Esc exits") || return 1
+    [[ -n $choice ]] || return 1
+    if [[ $choice == "$MANUAL_LABEL" ]]; then
+        cmd=$(ask "Command to run (Enter confirms, Esc exits)") || return 1
+    else
+        n=$(printf '%s\n' "$disp" | grep -nxF -- "$choice" | head -1 | cut -d: -f1)
+        if [[ -n $n ]]; then cmd=$(printf '%s\n' "$apps" | sed -n "${n}p" | cut -f2)
+        else cmd=$choice; fi   # typed text that matched nothing: use it as the command
+    fi
+    [[ -n $cmd ]] || return 1
+    printf '%s' "$cmd"
+}
+
+add_flow() {
+    local k cmd
+    k=$(ask_free_key "New shortcut, e.g. SUPER + SHIFT + F1 (Esc cancels): ") || exit 0
+    cmd=$(pick_app "App for $k") || exit 0
+    change add "$k" "$cmd"
+}
+
+menu() {
+    UI=1
+    local data disp choice n row key cmd state shown label actions act new nk
+    data=$(klua) || exit 1
+    if [[ -z $data ]]; then
+        notify-send "keybind-menu" "No keybinds found" 2>/dev/null
+        exit 1
+    fi
+    disp=$(printf '%s\n' "$data" | cut -f1,2 | column -t -s$'\t')
+
+    choice=$({ printf '%s\n' "$ADD_LABEL"; printf '%s\n' "$disp"; } \
+        | wofi --dmenu -i --width 800 --prompt "Type to search by key or app  |  double-click: run / change  |  + Add new  |  Esc exits") || exit 0
+    [[ -n $choice ]] || exit 0
+    [[ $choice == "$ADD_LABEL" ]] && { add_flow; exit 0; }
+
+    n=$(printf '%s\n' "$disp" | grep -nxF -- "$choice" | head -1 | cut -d: -f1)
+    [[ -n $n ]] || exit 0
+    row=$(printf '%s\n' "$data" | sed -n "${n}p")
+    shown=$(printf '%s' "$row" | cut -f1)
+    label=$(printf '%s' "$row" | cut -f2)
+    key=$(printf '%s' "$row" | cut -f3)
+    cmd=$(printf '%s' "$row" | cut -f4)
+    state=$(printf '%s' "$row" | cut -f6)
+
+    actions=("Run" "Change app")
+    [[ -n $cmd ]] && actions+=("Change shortcut")
+    case $state in
+        changed) actions+=("Reset to default") ;;
+        custom)  actions+=("Remove shortcut") ;;
     esac
+    act=$(printf '%s\n' "${actions[@]}" | wofi --dmenu -i --width 700 --prompt "$shown: $label   (double-click an action, Esc exits)") || exit 0
+
+    case $act in
+        "Run") run_row "$key" "$cmd" ;;
+        "Change app")
+            new=$(pick_app "New app for $shown (now: ${cmd:-$label})") || exit 0
+            change set "$key" "$new"
+            ;;
+        "Change shortcut")
+            nk=$(ask_free_key "New shortcut for $shown, e.g. SUPER + SHIFT + F1 (Esc cancels): ") || exit 0
+            change move "$key" "$nk"
+            ;;
+        "Reset to default"|"Remove shortcut") change reset "$key" ;;
+    esac
+}
+
+# --force can appear anywhere
+args=()
+for a in "$@"; do
+    if [[ $a == --force ]]; then FORCE=1; else args+=("$a"); fi
 done
-[[ -n $k ]] && wtype "${args[@]}" -k "$k" "${release[@]}"
+set -- "${args[@]+"${args[@]}"}"
+
+need() { (($# >= 1)) || { usage >&2; exit 2; }; }
+
+case ${1:-} in
+    "")          menu ;;
+    -h|--help)   usage ;;
+    --list)      klua | cut -f1,2 | column -t -s$'\t' ;;
+    --check)     shift; need "$@"; klua check "$1" ;;
+    --add)       shift; need "$@"; (($# >= 2)) || { usage >&2; exit 2; }; change add "$1" "$2" ;;
+    --set)       shift; need "$@"; (($# >= 2)) || { usage >&2; exit 2; }; change set "$1" "$2" ;;
+    --move)      shift; need "$@"; (($# >= 2)) || { usage >&2; exit 2; }; change move "$1" "$2" ;;
+    --reset)     shift; need "$@"; change reset "$1" ;;
+    --reset-all) change reset-all ;;
+    *)           usage >&2; exit 2 ;;
+esac

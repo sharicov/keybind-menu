@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# keybind-menu installer. Run it from the downloaded or extracted folder:
+# keybind-menu v2 installer. Run it from the downloaded or extracted folder:
 #   bash install.sh [--no-bind] [--no-path] [--shell NAME]
 # Works whether list.lua sits next to this script or inside a share/ folder.
 set -euo pipefail
@@ -7,9 +7,12 @@ set -euo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 bin="$HOME/.local/bin"
 share="${XDG_DATA_HOME:-$HOME/.local/share}/keybind-menu"
-user_cfg="${XDG_CONFIG_HOME:-$HOME/.config}/caelestia/hypr-user.lua"
-main_cfg="${XDG_CONFIG_HOME:-$HOME/.config}/hypr/hyprland.lua"
-bind_line='hl.bind("SUPER + ALT + K", hl.dsp.exec_cmd(os.getenv("HOME") .. "/.local/bin/keybind-menu"))'
+cfg_home="${XDG_CONFIG_HOME:-$HOME/.config}"
+store_dir="$cfg_home/keybind-menu"
+custom_lua="$store_dir/custom.lua"
+user_cfg="$cfg_home/caelestia/hypr-user.lua"
+main_cfg="$cfg_home/hypr/hyprland.lua"
+default_key='SUPER + ALT + K'
 
 want_bind=1
 want_path=1
@@ -18,14 +21,14 @@ shell_name=$(basename "${SHELL:-sh}")
 die() { echo "Error: $*" >&2; exit 1; }
 
 usage() {
-    cat <<'EOF'
+    cat <<'USAGE'
 Usage: bash install.sh [options]
-  --no-bind       do not add the SUPER + ALT + K keybind
+  --no-bind       do not add the default SUPER + ALT + K shortcut
   --no-path       do not touch your shell's PATH
   --shell NAME    set up PATH for this shell (fish, zsh, bash, sh, ...)
                   default: your login shell ($SHELL)
   -h, --help      show this help
-EOF
+USAGE
 }
 
 while (($#)); do
@@ -99,20 +102,56 @@ if ((want_path)); then
     esac
 fi
 
-# 4) keybind (SUPER + ALT + K) in Caelestia's user config
-if ((want_bind)); then
-    if [[ -f $main_cfg ]] && grep -qF "keybind-menu" "$main_cfg"; then
-        echo "Warning: $main_cfg already contains a keybind-menu line; remove it to avoid registering the bind twice."
-    fi
-    mkdir -p "$(dirname "$user_cfg")"
-    touch "$user_cfg"
-    if grep -qF "keybind-menu" "$user_cfg"; then
-        echo "Keybind already present in $user_cfg"
+# 4) hook your custom shortcuts into Hyprland (Caelestia's user config is loaded last
+#    and survives updates). v1 put a plain hl.bind line here; v2 replaces it.
+mkdir -p "$(dirname "$user_cfg")"
+touch "$user_cfg"
+v1_removed=0
+if grep -qE 'hl\.bind\(.*keybind-menu|^-- keybind-menu$' "$user_cfg"; then
+    sed -i -e '/hl\.bind(.*keybind-menu/d' -e '/^-- keybind-menu$/d' "$user_cfg"
+    v1_removed=1
+    echo "Removed the old v1 keybind line from $user_cfg (it is managed by v2 now)"
+fi
+if grep -qF "$custom_lua" "$user_cfg"; then
+    echo "Loader already present in $user_cfg"
+else
+    printf '\ndo local f = io.open("%s") if f then f:close() dofile("%s") end end -- keybind-menu\n' \
+        "$custom_lua" "$custom_lua" >> "$user_cfg"
+    echo "Added the keybind-menu loader to $user_cfg"
+fi
+# A previous install may have put its bind line in the main config. Offer to remove
+# just that line (a backup is kept) so the shortcut isn't registered twice.
+if [[ -f $main_cfg ]] && grep -qE 'hl\.bind\(.*keybind-menu' "$main_cfg"; then
+    echo "Found a previous keybind-menu shortcut in $main_cfg:"
+    grep -nE 'hl\.bind\(.*keybind-menu' "$main_cfg" | sed 's/^/    /'
+    ans=n
+    if [[ -t 0 ]]; then read -rp "Remove only that line (backup: ${main_cfg}.bak)? [Y/n] " ans || ans=n; ans=${ans:-Y}; fi
+    if [[ $ans =~ ^[Yy]$ ]]; then
+        cp "$main_cfg" "${main_cfg}.bak"
+        sed -i '/hl\.bind(.*keybind-menu/d' "$main_cfg"
+        echo "Removed it. Original saved as ${main_cfg}.bak"
     else
-        printf '\n-- keybind-menu\n%s\n' "$bind_line" >> "$user_cfg"
-        echo "Added SUPER + ALT + K to $user_cfg"
+        echo "Left it alone; the default shortcut can't be added while it is bound there."
     fi
-    if command -v hyprctl >/dev/null 2>&1; then hyprctl reload >/dev/null 2>&1 || true; fi
+elif [[ -f $main_cfg ]] && grep -qF "keybind-menu" "$main_cfg"; then
+    echo "Note: $main_cfg mentions keybind-menu in a way I can't safely edit; check it if the shortcut is reported as in use."
 fi
 
-echo "Done. Press SUPER + ALT + K, or run: keybind-menu"
+lua "$share/list.lua" init   # creates custom.tsv / custom.lua
+reload() { if command -v hyprctl >/dev/null 2>&1; then hyprctl reload >/dev/null 2>&1 || true; sleep 0.5; fi; }
+reload
+
+# 5) default shortcut, added through the tool so the "already in use?" check applies
+if ((want_bind)); then
+    if grep -qF "$bin/keybind-menu" "$store_dir/custom.tsv" 2>/dev/null; then
+        echo "Launcher shortcut already set (see: keybind-menu --list)"
+    elif out=$(lua "$share/list.lua" add "$default_key" "$bin/keybind-menu" 2>&1); then
+        echo "$out"
+        reload
+    else
+        echo "Could not add $default_key: $out"
+        echo "Pick another with: keybind-menu --add \"SUPER + SHIFT + F1\" \"$bin/keybind-menu\""
+    fi
+fi
+
+echo "Done. Press $default_key, or run: keybind-menu"
