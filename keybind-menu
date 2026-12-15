@@ -8,6 +8,7 @@
 #   keybind-menu --add  "KEY" "CMD"    add a new shortcut
 #   keybind-menu --reset "KEY"         undo your change (or remove a shortcut you added)
 #   keybind-menu --reset-all           drop all custom changes
+#   keybind-menu --capture-test        try the press-the-keys window and show what happened
 #   add --force to skip the "is this command installed?" check
 set -u
 LIST="${XDG_DATA_HOME:-$HOME/.local/share}/keybind-menu/list.lua"
@@ -58,18 +59,74 @@ change() {
 # one line of typed input via wofi (no entries, so it returns what you typed)
 ask() { wofi --dmenu --width 800 --prompt "$1 (Enter confirms, Esc exits)" </dev/null; }
 
+# While capturing, switch Hyprland to an empty submap so none of your shortcuts fire: every
+# combination (even one that is already in use) then reaches the capture window.
+# Always switched back: on every exit path, and by a separate timer if this script is killed.
+KBM_SUBMAP="kbm_capture"
+KBM_IN_SUBMAP=0 KBM_WATCHDOG="" KBM_WEV_PID=""
+capture_cleanup() {
+    [[ -n $KBM_WEV_PID ]] && kill "$KBM_WEV_PID" 2>/dev/null
+    if ((KBM_IN_SUBMAP)); then submap_off; KBM_IN_SUBMAP=0; fi
+    [[ -n $KBM_WATCHDOG ]] && kill "$KBM_WATCHDOG" 2>/dev/null
+    return 0
+}
+SUBMAP_PAUSED=0
+SUBMAP_INFO=""
+submap_on() {
+    command -v hyprctl >/dev/null 2>&1 || { SUBMAP_INFO="hyprctl not found"; return 1; }
+    local out cur
+    out=$(hyprctl dispatch "hl.dsp.submap(\"$KBM_SUBMAP\")" 2>&1)
+    cur=$(hyprctl submap 2>&1)
+    SUBMAP_INFO="dispatch said: ${out//$'\n'/ } | current submap: ${cur//$'\n'/ }"
+    [[ $out == *ok* ]] || return 1   # switched (or at least asked): the caller always switches back
+    [[ $cur == *"$KBM_SUBMAP"* ]] && SUBMAP_PAUSED=1
+    return 0
+}
+submap_off() { hyprctl dispatch 'hl.dsp.submap("reset")' >/dev/null 2>&1; }
+
 # Press the shortcut on the keyboard (needs `wev`). Prints e.g. super+shift+f1.
 # Returns 0 = got a key, 1 = cancelled (Esc), 2 = not possible/timed out (use the typed picker)
 capture_key() {
-    command -v wev >/dev/null 2>&1 && command -v stdbuf >/dev/null 2>&1 || return 2
-    [[ ${KEYBIND_MENU_CAPTURE:-1} == 0 ]] && return 2
-    local line kc state sym m out="" rc=2 warned=0
+    # what happened during the last capture (wev output too), handy when capture doesn't react
+    local log=${XDG_CACHE_HOME:-$HOME/.cache}/keybind-menu/wev.log
+    mkdir -p "${log%/*}" && : >"$log" || log=""
+    clog() { [[ -n $log ]] && printf '%s\n' "$*" >>"$log"; return 0; }
+    command -v wev >/dev/null 2>&1 || { clog "capture skipped: wev not installed"; return 2; }
+    command -v stdbuf >/dev/null 2>&1 || { clog "capture skipped: stdbuf not found"; return 2; }
+    [[ ${KEYBIND_MENU_CAPTURE:-1} == 0 ]] && { clog "capture skipped: KEYBIND_MENU_CAPTURE=0"; return 2; }
+    clog "capture started"
+    local line kc state sym m bit out="" rc=2 warned=0 pend=0 mask=0
     local -A held=()
-    note "$1" 30000
+    # globals (not locals): the EXIT trap may run after this function has returned
+    KBM_IN_SUBMAP=0 KBM_WATCHDOG="" KBM_WEV_PID=""
+    trap 'capture_cleanup' EXIT HUP INT TERM
+    SUBMAP_PAUSED=0
+    if submap_on; then
+        KBM_IN_SUBMAP=1
+        ( sleep 40; submap_off ) >/dev/null 2>&1 &   # safety net: survives if this script is killed
+        KBM_WATCHDOG=$!; disown "$KBM_WATCHDOG" 2>/dev/null
+    fi
+
+    clog "submap: paused=$SUBMAP_PAUSED | $SUBMAP_INFO"
+    if ((SUBMAP_PAUSED)); then note "$1" 30000
+    else note "Your shortcuts could not be paused, so a combination that is already in use may not reach the window (it will then show as only modifiers). $1" 30000; fi
     coproc WEV { exec stdbuf -oL wev 2>/dev/null; }
-    while IFS= read -r -t 30 -u "${WEV[0]}" line; do
-        [[ $line =~ key:\ ([0-9]+)\;\ state:\ ([0-9]+).*sym:\ ([^\ ,]+) ]] || continue
-        kc=${BASH_REMATCH[1]} state=${BASH_REMATCH[2]} sym=${BASH_REMATCH[3]}
+    KBM_WEV_PID=${WEV_PID:-}
+    local fd=${WEV[0]:-}
+    [[ -n $fd ]] || { clog "could not start wev"; capture_cleanup; trap - EXIT HUP INT TERM; return 2; }
+    while IFS= read -r -t 30 -u "$fd" line; do
+        [[ -n $log ]] && printf '%s\n' "$line" >>"$log"
+        # wev reports the held modifiers in "modifiers:" events (depressed: 00000040 = super)
+        if [[ $line =~ depressed:\ ([0-9a-fA-F]+) ]]; then mask=$((16#${BASH_REMATCH[1]})); continue; fi
+        # wev prints the key either on one line or with "sym: ..." on the line after "key: ...; state: ..."
+        if [[ $line =~ key:\ ([0-9]+)\;\ state:\ ([0-9]+) ]]; then
+            kc=${BASH_REMATCH[1]} state=${BASH_REMATCH[2]} pend=1
+            if [[ $line =~ sym:\ ([^\ ,]+) ]]; then sym=${BASH_REMATCH[1]} pend=0; else continue; fi
+        elif ((pend)) && [[ $line =~ sym:\ ([^\ ,]+) ]]; then
+            sym=${BASH_REMATCH[1]} pend=0
+        else
+            continue
+        fi
         m=""
         case $sym in
             Super_L|Super_R)     m=super ;;
@@ -81,7 +138,7 @@ capture_key() {
         if [[ -n $m ]]; then
             if [[ $state == 1 ]]; then held[$m]=1; else
                 unset "held[$m]"
-                if ((${#held[@]} == 0 && !warned)); then
+                if ((${#held[@]} == 0 && !warned && !KBM_IN_SUBMAP)); then
                     warned=1
                     note "Only modifier keys arrived. If you pressed a full combination, it is probably already used (Hyprland kept it). Try another, or Esc to cancel."
                 fi
@@ -89,29 +146,49 @@ capture_key() {
             continue
         fi
         [[ $state == 1 ]] || continue
-        if [[ $sym == Escape ]] && ((${#held[@]} == 0)); then rc=1; break; fi
+        # modifiers held now: from the modifiers event (shift 1, ctrl 4, alt 8, super 64) or the key events
+        out=""
+        for m in super ctrl alt shift; do
+            case $m in super) bit=64 ;; ctrl) bit=4 ;; alt) bit=8 ;; shift) bit=1 ;; esac
+            if [[ -n ${held[$m]:-} ]] || ((mask & bit)); then out+="$m+"; fi
+        done
+        if [[ $sym == Escape && -z $out ]]; then rc=1; break; fi
+        if [[ $sym == Tab && -z $out ]]; then rc=2; break; fi   # Tab: back to the list
         # with Shift held the digit row reports symbols (exclam...): use the key position instead
-        if [[ -n ${held[shift]:-} ]] && ((kc >= 2 && kc <= 11)); then sym=$((kc == 11 ? 0 : kc - 1)); fi
-        for m in super ctrl alt shift; do [[ -n ${held[$m]:-} ]] && out+="$m+"; done
+        if [[ $out == *shift+* ]] && ((kc >= 2 && kc <= 11)); then sym=$((kc == 11 ? 0 : kc - 1)); fi
         out+="${sym,,}"
         rc=0
         break
     done
-    kill "$WEV_PID" 2>/dev/null; wait "$WEV_PID" 2>/dev/null
+    capture_cleanup
+    trap - EXIT HUP INT TERM
     ((rc == 0)) && printf '%s' "$out"
     return $rc
 }
 
-# Typed fallback: pick modifiers and a key from a list; typing "su" offers super, "ct" or "contr" offers ctrl
+CAPTURE_LABEL="Press the keys on the keyboard instead (opens a capture window)..."
+CAPTURE_HINT="Click the checkered window, then press your shortcut (e.g. super+i). Your other shortcuts are paused meanwhile. Esc cancels, Tab goes back to the list."
+
+# Pick modifiers and a key from a list; typing "su" offers super, "ct" or "control" offers ctrl.
+# The first line of the list switches to pressing the keys (needs wev).
 type_key() {
-    local acc="" mods m choice w items
+    local acc="" mods m choice w items k rc cap=""
+    if command -v wev >/dev/null 2>&1 && [[ ${KEYBIND_MENU_CAPTURE:-} != 0 ]]; then cap="$CAPTURE_LABEL"$'\n'; fi
     while :; do
         mods=""
         for m in super ctrl alt shift; do [[ $acc == *"$m+"* ]] || mods+="$m"$'\n'; done
         mods=${mods//ctrl/ctrl  (control)}
-        items="$mods$(printf '%s\n' "${KEY_NAMES[@]}")"
+        items="$cap$mods$(printf '%s\n' "${KEY_NAMES[@]}")"
         choice=$(printf '%s\n' "$items" | wofi --dmenu -i --width 700 \
             --prompt "Shortcut for ${1:-the app}: ${acc:-(nothing yet)}  |  type su = super, ct = ctrl/control, then pick the key  |  Esc exits") || return 1
+        if [[ $choice == "$CAPTURE_LABEL" ]]; then
+            k=$(capture_key "$CAPTURE_HINT"); rc=$?
+            case $rc in
+                0) printf '%s' "$k"; return 0 ;;
+                1) return 1 ;;
+                *) continue ;;
+            esac
+        fi
         w=${choice%% *}
         [[ -n $w ]] || return 1
         case $w in
@@ -123,12 +200,13 @@ type_key() {
 }
 
 # Get a key combination that is not in use yet. Prints it, e.g. super+shift+f1.
+# Starts with the key-press window (Tab there switches to a list picker). Without wev, or with
+# KEYBIND_MENU_CAPTURE=0, the list picker is used directly.
 ask_free_key() {  # $1 = what the shortcut is for
     local k why rc typed=0
-    local hint="Press the new shortcut now (Esc cancels). A small wev window opens: keep it focused. A combination that is already in use will also trigger its action."
     while :; do
         rc=2
-        if ((!typed)); then k=$(capture_key "$hint"); rc=$?; fi
+        if ((!typed)); then k=$(capture_key "$CAPTURE_HINT"); rc=$?; fi
         case $rc in
             0) ;;
             1) return 1 ;;
@@ -137,7 +215,6 @@ ask_free_key() {  # $1 = what the shortcut is for
         [[ -n $k ]] || return 1
         if why=$(klua check "$k" 2>&1); then note "$why"; printf '%s' "$k"; return 0; fi
         note "$why Try another combination."
-        hint="$why Try another combination (Esc cancels)."
     done
 }
 
@@ -265,7 +342,6 @@ pick_app() {
 
 add_flow() {
     local k cmd
-    note "Step 1 of 2: press the new shortcut. Step 2: choose the app."
     k=$(ask_free_key "the new shortcut") || exit 0
     cmd=$(pick_app "App for $k") || exit 0
     change add "$k" "$cmd"
@@ -329,6 +405,11 @@ need() { (($# >= 1)) || { usage >&2; exit 2; }; }
 case ${1:-} in
     "")          menu ;;
     -h|--help)   usage ;;
+    --capture-test)
+        capture_key "Click the checkered window, then press a shortcut (Esc cancels)"; rc=$?
+        echo; echo "capture result: rc=$rc"
+        echo "--- first lines of ~/.cache/keybind-menu/wev.log"; head -4 "${XDG_CACHE_HOME:-$HOME/.cache}/keybind-menu/wev.log" 2>&1
+        echo "--- hyprctl submap now: $(hyprctl submap 2>&1)" ;;
     --list)      klua | cut -f1,2 | column -t -s$'\t' ;;
     --check)     shift; need "$@"; klua check "$1" ;;
     --add)       shift; need "$@"; (($# >= 2)) || { usage >&2; exit 2; }; change add "$1" "$2" ;;
