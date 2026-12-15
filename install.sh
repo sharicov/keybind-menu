@@ -63,6 +63,13 @@ if ((${#missing[@]})); then
     fi
 fi
 
+# optional: wev lets you press the new shortcut on the keyboard instead of picking it from a list
+if ! command -v wev >/dev/null 2>&1 && command -v pacman >/dev/null 2>&1; then
+    echo "Optional: 'wev' lets you press the new shortcut keys when adding or changing one."
+    read -rp "Install wev with pacman now? [Y/n] " ans || ans=n
+    if [[ ${ans:-Y} =~ ^[Yy]$ ]]; then sudo pacman -S --needed wev; fi
+fi
+
 # 2) files
 install -Dm755 "$launcher" "$bin/keybind-menu"
 install -Dm644 "$list_src" "$share/list.lua"

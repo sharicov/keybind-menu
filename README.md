@@ -32,7 +32,9 @@ Pick any entry in the menu and you get: **Run**, **Change app**, **Change shortc
 
 If the combination is taken you are told what uses it. In the menu you are asked again; on the command line you get exit code 1. Other safety checks: bare letters with no modifier are refused (they would stop you typing), and a command that isn't in your `PATH` is refused unless you add `--force`.
 
-Keys are typed as text, for example `SUPER + SHIFT + F1`, `ctrl+alt+t` or `SUPER + Return`. Key names are Hyprland's, so use `wev` if unsure.
+**Entering a key combination.** With [`wev`](https://git.sr.ht/~sircmpwn/wev) installed (the installer offers it), Add and Change shortcut ask you to **press the keys**; the result and whether it is free are shown right away, and if it is taken you just press another combination. `Esc` cancels. A small wev window opens for a moment: keep it focused. Two things to know: a combination that is already bound will also run its action while you press it, and if only modifier keys arrive you are told the full combination was probably swallowed by an existing shortcut. Without `wev` (or if nothing is pressed for 30 s, or with `KEYBIND_MENU_CAPTURE=0`) you pick from a list instead: type `su` to get *super*, `ct` or `control` to get *ctrl*, then choose the key.
+
+Shortcuts are shown and typed without spaces and in lower case (`super+shift+f1`, `ctrl+alt+t`), so you can also search the menu for `super+e`. In the Hyprland config the tool still writes the familiar `SUPER + SHIFT + F1` form.
 
 ### How changes are stored
 
@@ -57,7 +59,7 @@ Your keybinds.lua is **never edited**. Changes are saved to `~/.config/keybind-m
 
 - Arch Linux (or anything with the packages below)
 - Hyprland with a **Lua config** (`hl.bind`, `hl.unbind`, `hl.dsp.*`), tested with Caelestia's layout
-- `lua`, `wofi`, `wtype`
+- `lua`, `wofi`, `wtype` (optional: `wev` for pressing the shortcut keys)
 - `column` (util-linux) and `setsid` come with Arch; `notify-send` (libnotify) and `hyprctl` (part of Hyprland) are used when present
 
 ## Install
@@ -92,7 +94,7 @@ Options: `--no-bind` (skip the default shortcut), `--no-path`, `--shell NAME`. R
 
 **Run** on a command bind runs exactly that command. Other binds close the menu and replay the key combo with `wtype` (best effort). Mouse binds can't be triggered.
 
-**Choosing an app:** Change app and Add show a list of your installed apps (from `.desktop` files). Type any part of the name or command to filter, double-click to pick. "Type a command manually..." is the first line for anything not in the list (terminal apps such as btop are not listed). If you have more than 250 apps, you are first asked for 3+ letters from the app name (anywhere in it) to keep the list small and fast; change the limit with `KEYBIND_MENU_APP_LIST_MAX`.
+**Choosing an app:** Change app and Add show a list of your installed apps (from `.desktop` files). Type any part of the name or command to filter, double-click to pick. "Type a command manually (with arguments)..." is the first line for anything else (terminal apps such as btop are not listed): autocomplete the program name from your PATH, `~/.cargo/bin`, `~/.local/bin` and your login shell's PATH, then type the arguments (`--qr --open-urls`). If the program is not in Hyprland's own PATH, its full path is stored for you, because Hyprland starts programs with its own environment. If you have more than 250 apps, you are first asked for 3+ letters from the app name (anywhere in it) to keep the list small and fast; change the limit with `KEYBIND_MENU_APP_LIST_MAX`.
 
 Typed input (new key, manual command) uses a wofi prompt with an empty list: type and press Enter, `Esc` cancels. If your wofi doesn't return typed text, use the command-line forms above, which do the same thing.
 

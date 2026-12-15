@@ -81,6 +81,27 @@ local function pretty_key(p)
   return table.concat(t, " + ")
 end
 
+-- how shortcuts are shown and typed: super+shift+f1 (no spaces). What gets written to the
+-- Hyprland config keeps the familiar "SUPER + SHIFT + F1" form (see pretty_key).
+local function short_key(p)
+  local t = {}
+  for _, m in ipairs(ORDER) do if p.mods[m] then t[#t + 1] = m end end
+  t[#t + 1] = p.key:lower()
+  return table.concat(t, "+")
+end
+
+local MOUSE_NAMES = { ["mouse:272"] = "left mouse button", ["mouse:273"] = "right mouse button",
+                      ["mouse:274"] = "middle mouse button" }
+local function shown(raw)
+  local p = parse_key(raw)
+  if not p then return (tostring(raw):gsub("%s*%+%s*", "+"):lower()) end
+  local k = p.key:lower()
+  local t = {}
+  for _, m in ipairs(ORDER) do if p.mods[m] then t[#t + 1] = m end end
+  t[#t + 1] = MOUSE_NAMES[k] or k
+  return table.concat(t, "+")
+end
+
 local function modifier_optional(p)
   if next(p.mods) then return true end
   local k = p.key:lower()
@@ -348,7 +369,7 @@ local function conflict(c, entries)
   for _, e in ipairs(entries) do
     local q = parse_key(e.raw)
     if q and canon(q) == c then
-      return "'" .. e.raw .. "' is already used by: " .. e.label:gsub("  %[custom%]$", "")
+      return "'" .. shown(e.raw) .. "' is already used by: " .. e.label:gsub("  %[custom%]$", "")
     end
   end
   for _, l in ipairs(live_binds()) do
@@ -368,17 +389,63 @@ local function find(entries, keystr)
   fail("No shortcut '" .. keystr .. "' found in the list.")
 end
 
+local resolve_note = ""
+
+local function is_exec(f)
+  local ok = os.execute("test -f " .. sh(f) .. " && test -x " .. sh(f))
+  return ok == true or ok == 0
+end
+
+-- Hyprland starts programs with ITS environment, which can lack directories your shell adds
+-- (~/.cargo/bin ...). Find where a program really lives so we can store the full path.
+local function resolve_exe(tok)
+  local ok = os.execute("command -v " .. sh(tok) .. " >/dev/null 2>&1")
+  if ok == true or ok == 0 then return tok end
+  for _, d in ipairs({ home .. "/.local/bin", home .. "/.cargo/bin", home .. "/go/bin", home .. "/bin",
+                       "/usr/local/bin", "/opt/bin" }) do
+    if is_exec(d .. "/" .. tok) then return d .. "/" .. tok end
+  end
+  local shell = os.getenv("SHELL") or "/bin/sh"
+  local inner = shell:match("fish$") and "string join : $PATH" or "printf %s \"$PATH\""
+  local p = io.popen("timeout 3 " .. sh(shell) .. " -lc " .. sh(inner) .. " </dev/null 2>/dev/null")
+  if p then
+    local out = p:read("l") or ""
+    p:close()
+    for d in out:gmatch("[^:]+") do
+      if is_exec(d .. "/" .. tok) then return d .. "/" .. tok end
+    end
+  end
+  return nil
+end
+
 local function check_cmd(cmd)
   cmd = trim(clean(cmd or ""))
   if cmd == "" then fail("No command given.", 2) end
-  if FORCE or cmd:match("[|;&<>$`(]") then return cmd end
-  local tok
-  for w in cmd:gmatch("%S+") do if not w:find("=", 1, true) then tok = w; break end end
-  if tok and not tok:match("^~") then
-    local ok = os.execute("command -v " .. sh(tok) .. " >/dev/null 2>&1")
-    if not (ok == true or ok == 0) then
-      fail("'" .. tok .. "' was not found in your PATH. Check the spelling, or use --force to add it anyway.", 3)
-    end
+  resolve_note = ""
+  if cmd:match("[|;&<>$`(]") then return cmd end
+  -- first word that is not an environment assignment (VAR=value)
+  local pos, ts, te, tok = 1
+  while true do
+    local s0, e0 = cmd:find("%S+", pos)
+    if not s0 then break end
+    local w = cmd:sub(s0, e0)
+    if w:match("^[%a_][%w_]*=") then pos = e0 + 1 else ts, te, tok = s0, e0, w; break end
+  end
+  if not tok or tok:match("^~") then return cmd end
+  if tok:find("/", 1, true) then
+    if not FORCE and not is_exec(tok) then fail("'" .. tok .. "' is not an executable file.", 3) end
+    return cmd
+  end
+  local found = resolve_exe(tok)
+  if not found then
+    if FORCE then return cmd end
+    fail("'" .. tok .. "' was not found in your PATH, ~/.cargo/bin, ~/.local/bin or your login shell's PATH. "
+      .. "Check the spelling, or use --force to add it anyway.", 3)
+  end
+  if found ~= tok then
+    resolve_note = "  (" .. tok .. " -> " .. found .. ")"
+    local q = found:find("[^%w%._/%-]") and sh(found) or found
+    cmd = cmd:sub(1, ts - 1) .. q .. cmd:sub(te + 1)
   end
   return cmd
 end
@@ -388,7 +455,7 @@ local function valid_new_key(keystr, entries)
   if not p then fail(err, 2) end
   if p.mouse then fail("Mouse binds can't be created here.", 2) end
   if not modifier_optional(p) then
-    fail("'" .. pretty_key(p) .. "' has no modifier; a bare key would stop you typing it anywhere. Add SUPER, CTRL, ALT or SHIFT.", 2)
+    fail("'" .. short_key(p) .. "' has no modifier; a bare key would stop you typing it anywhere. Add SUPER, CTRL, ALT or SHIFT.", 2)
   end
   local why = conflict(canon(p), entries)
   if why then fail(why, 1) end
@@ -403,7 +470,7 @@ local name = arg[1] or "list"
 if name == "list" then
   local entries = effective(load_ops())
   for _, e in ipairs(entries) do
-    print(clean(display_key(e.raw)) .. "\t" .. e.label .. "\t" .. clean(e.raw) .. "\t" .. e.cmd .. "\t" .. e.flags .. "\t" .. e.state)
+    print(clean(shown(e.raw)) .. "\t" .. e.label .. "\t" .. clean(e.raw) .. "\t" .. e.cmd .. "\t" .. e.flags .. "\t" .. e.state)
   end
 
 elseif name == "check" then
@@ -411,7 +478,7 @@ elseif name == "check" then
   if not p then fail(err, 2) end
   local why = conflict(canon(p), effective(load_ops()))
   if why then fail(why, 1) end
-  print(pretty_key(p) .. " is free.")
+  print(short_key(p) .. " is free.")
 
 elseif name == "add" then
   local ops = load_ops()
@@ -420,7 +487,7 @@ elseif name == "add" then
   local cmd = check_cmd(arg[3])
   ops[#ops + 1] = { op = "B", key = pretty_key(p), cmd = cmd, flags = "", from = "" }
   save_ops(ops)
-  print("Added " .. pretty_key(p) .. " -> " .. cmd)
+  print("Added " .. short_key(p) .. " -> " .. cmd .. resolve_note)
 
 elseif name == "set" then
   local ops = load_ops()
@@ -433,7 +500,7 @@ elseif name == "set" then
   ops[#ops + 1] = { op = "B", key = e.raw, cmd = cmd, flags = e.flags, from = e.from }
   save_ops(ops)
   local note = (e.base and e.cmd == "") and (" (replaced built-in action: " .. e.label .. ")") or ""
-  print(e.raw .. " now runs: " .. cmd .. note)
+  print(shown(e.raw) .. " now runs: " .. cmd .. resolve_note .. note)
 
 elseif name == "move" then
   local ops = load_ops()
@@ -441,7 +508,7 @@ elseif name == "move" then
   local e = find(entries, arg[2])
   if e.mouse then fail("Mouse binds can't be moved here.") end
   if e.cmd == "" then
-    fail("'" .. e.raw .. "' (" .. e.label .. ") is a built-in action, not a plain command, so its key can't be moved. "
+    fail("'" .. shown(e.raw) .. "' (" .. e.label .. ") is a built-in action, not a plain command, so its key can't be moved. "
       .. "You can still replace what it does with a command (--set).")
   end
   local p = valid_new_key(arg[3], entries)
@@ -451,17 +518,17 @@ elseif name == "move" then
   if e.base and not had_u then ops[#ops + 1] = { op = "U", key = e.raw } end
   ops[#ops + 1] = { op = "B", key = pretty_key(p), cmd = e.cmd, flags = e.flags, from = origin }
   save_ops(ops)
-  print(e.cmd .. " moved: " .. e.raw .. " -> " .. pretty_key(p))
+  print(e.cmd .. " moved: " .. shown(e.raw) .. " -> " .. short_key(p))
 
 elseif name == "reset" then
   local ops = load_ops()
   local e = find(effective(ops), arg[2])
-  if e.state == "base" then fail("'" .. e.raw .. "' has no custom changes to reset.") end
+  if e.state == "base" then fail("'" .. shown(e.raw) .. "' has no custom changes to reset.") end
   ops = drop(ops, function(o)
     return (o.key == e.raw) or (e.from ~= "" and o.op == "U" and o.key == e.from)
   end)
   save_ops(ops)
-  print(e.state == "custom" and ("Removed shortcut " .. e.raw) or ("Reset " .. e.raw .. " to its default"))
+  print(e.state == "custom" and ("Removed shortcut " .. shown(e.raw)) or ("Reset " .. shown(e.raw) .. " to its default"))
 
 elseif name == "reset-all" then
   local ops = drop(load_ops(), function(o) return not (o.op == "B" and o.cmd:match("keybind%-menu$")) end)

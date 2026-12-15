@@ -19,7 +19,7 @@ fi
 UI=0      # 1 while running from the wofi menu: messages also go to notifications
 FORCE=0
 ADD_LABEL="+  Add a new shortcut..."
-MANUAL_LABEL="Type a command manually..."
+MANUAL_LABEL="Type a command manually (with arguments)..."
 
 usage() { sed -n '2,12p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
 
@@ -27,6 +27,14 @@ say() {
     printf '%s\n' "$*"
     if ((UI)); then notify-send "keybind-menu" "$*" 2>/dev/null || true; fi
 }
+
+# notification only (never prints, so it is safe inside $(...))
+note() { notify-send -a keybind-menu -t "${2:-7000}" "keybind-menu" "$1" 2>/dev/null || true; }
+
+KEY_NAMES=({a..z} {0..9} f{1..12} return space tab escape backspace delete insert home end page_up page_down
+           left right up down print pause minus equal comma period slash backslash semicolon apostrophe grave
+           bracketleft bracketright XF86AudioPlay XF86AudioPause XF86AudioNext XF86AudioPrev
+           XF86AudioRaiseVolume XF86AudioLowerVolume XF86AudioMute XF86MonBrightnessUp XF86MonBrightnessDown)
 
 klua() { KBM_FORCE=$FORCE lua "$LIST" "$@"; }
 
@@ -50,14 +58,86 @@ change() {
 # one line of typed input via wofi (no entries, so it returns what you typed)
 ask() { wofi --dmenu --width 800 --prompt "$1 (Enter confirms, Esc exits)" </dev/null; }
 
-# ask for a key combination until it is free; prints the accepted text
-ask_free_key() {
-    local prompt=$1 k why
+# Press the shortcut on the keyboard (needs `wev`). Prints e.g. super+shift+f1.
+# Returns 0 = got a key, 1 = cancelled (Esc), 2 = not possible/timed out (use the typed picker)
+capture_key() {
+    command -v wev >/dev/null 2>&1 && command -v stdbuf >/dev/null 2>&1 || return 2
+    [[ ${KEYBIND_MENU_CAPTURE:-1} == 0 ]] && return 2
+    local line kc state sym m out="" rc=2 warned=0
+    local -A held=()
+    note "$1" 30000
+    coproc WEV { exec stdbuf -oL wev 2>/dev/null; }
+    while IFS= read -r -t 30 -u "${WEV[0]}" line; do
+        [[ $line =~ key:\ ([0-9]+)\;\ state:\ ([0-9]+).*sym:\ ([^\ ,]+) ]] || continue
+        kc=${BASH_REMATCH[1]} state=${BASH_REMATCH[2]} sym=${BASH_REMATCH[3]}
+        m=""
+        case $sym in
+            Super_L|Super_R)     m=super ;;
+            Control_L|Control_R) m=ctrl ;;
+            Alt_L|Alt_R)         m=alt ;;
+            Shift_L|Shift_R)     m=shift ;;
+            Caps_Lock|Num_Lock|Meta_L|Meta_R|Hyper_L|Hyper_R|ISO_Level3_Shift|ISO_Level5_Shift) continue ;;
+        esac
+        if [[ -n $m ]]; then
+            if [[ $state == 1 ]]; then held[$m]=1; else
+                unset "held[$m]"
+                if ((${#held[@]} == 0 && !warned)); then
+                    warned=1
+                    note "Only modifier keys arrived. If you pressed a full combination, it is probably already used (Hyprland kept it). Try another, or Esc to cancel."
+                fi
+            fi
+            continue
+        fi
+        [[ $state == 1 ]] || continue
+        if [[ $sym == Escape ]] && ((${#held[@]} == 0)); then rc=1; break; fi
+        # with Shift held the digit row reports symbols (exclam...): use the key position instead
+        if [[ -n ${held[shift]:-} ]] && ((kc >= 2 && kc <= 11)); then sym=$((kc == 11 ? 0 : kc - 1)); fi
+        for m in super ctrl alt shift; do [[ -n ${held[$m]:-} ]] && out+="$m+"; done
+        out+="${sym,,}"
+        rc=0
+        break
+    done
+    kill "$WEV_PID" 2>/dev/null; wait "$WEV_PID" 2>/dev/null
+    ((rc == 0)) && printf '%s' "$out"
+    return $rc
+}
+
+# Typed fallback: pick modifiers and a key from a list; typing "su" offers super, "ct" or "contr" offers ctrl
+type_key() {
+    local acc="" mods m choice w items
     while :; do
-        k=$(ask "$prompt") || return 1
+        mods=""
+        for m in super ctrl alt shift; do [[ $acc == *"$m+"* ]] || mods+="$m"$'\n'; done
+        mods=${mods//ctrl/ctrl  (control)}
+        items="$mods$(printf '%s\n' "${KEY_NAMES[@]}")"
+        choice=$(printf '%s\n' "$items" | wofi --dmenu -i --width 700 \
+            --prompt "Shortcut for ${1:-the app}: ${acc:-(nothing yet)}  |  type su = super, ct = ctrl/control, then pick the key  |  Esc exits") || return 1
+        w=${choice%% *}
+        [[ -n $w ]] || return 1
+        case $w in
+            super|ctrl|alt|shift) acc+="$w+" ;;
+            control)              acc+="ctrl+" ;;
+            *) printf '%s%s' "$acc" "$w"; return 0 ;;
+        esac
+    done
+}
+
+# Get a key combination that is not in use yet. Prints it, e.g. super+shift+f1.
+ask_free_key() {  # $1 = what the shortcut is for
+    local k why rc typed=0
+    local hint="Press the new shortcut now (Esc cancels). A small wev window opens: keep it focused. A combination that is already in use will also trigger its action."
+    while :; do
+        rc=2
+        if ((!typed)); then k=$(capture_key "$hint"); rc=$?; fi
+        case $rc in
+            0) ;;
+            1) return 1 ;;
+            *) typed=1; k=$(type_key "$1") || return 1 ;;
+        esac
         [[ -n $k ]] || return 1
-        if why=$(klua check "$k" 2>&1); then printf '%s' "$k"; return 0; fi
-        prompt="$why  Try another (Esc cancels): "
+        if why=$(klua check "$k" 2>&1); then note "$why"; printf '%s' "$k"; return 0; fi
+        note "$why Try another combination."
+        hint="$why Try another combination (Esc cancels)."
     done
 }
 
@@ -116,6 +196,43 @@ list_apps() {
     ' | sort -f -t$'\t' -k1,1 -u
 }
 
+# Programs you can run: everything executable in PATH, your login shell's PATH and the usual user bin dirs
+list_execs() {
+    local d dirs=() p shell=${SHELL:-/bin/sh} lp=""
+    IFS=: read -ra p <<<"$PATH"; dirs+=("${p[@]}")
+    dirs+=("$HOME/.local/bin" "$HOME/.cargo/bin" "$HOME/go/bin" "$HOME/bin" /usr/local/bin /opt/bin)
+    if [[ $shell == *fish ]]; then lp=$(timeout 3 "$shell" -lc 'string join : $PATH' </dev/null 2>/dev/null)
+    else lp=$(timeout 3 "$shell" -lc 'printf %s "$PATH"' </dev/null 2>/dev/null); fi
+    IFS=: read -ra p <<<"$lp"; dirs+=("${p[@]}")
+    printf '%s\n' "${dirs[@]}" | awk 'NF && !seen[$0]++' | while IFS= read -r d; do
+        [[ -d $d ]] && find -L "$d" -maxdepth 1 -type f -perm -u+x -printf '%f\n' 2>/dev/null
+    done | sort -u
+}
+
+# pick_command TITLE: autocomplete a program name, then add arguments. Prints the full command.
+# The full path is added automatically when the program isn't in Hyprland's PATH.
+pick_command() {
+    local execs choice q count args
+    execs=$(list_execs)
+    count=$(grep -c . <<<"$execs")
+    if ((count > ${KEYBIND_MENU_APP_LIST_MAX:-250})); then
+        while :; do
+            q=$(ask "$1: type 3+ letters of the program name (anywhere in it), e.g. trex") || return 1
+            ((${#q} >= 3)) && break
+        done
+        execs=$(grep -iF -- "$q" <<<"$execs")
+        [[ -n $execs ]] || { say "No program matches '$q'"; return 1; }
+    fi
+    choice=$(printf '%s\n' "$execs" | wofi --dmenu -i --width 800 \
+        --prompt "$1 - type part of the program name, double-click to pick (arguments come next), Esc exits") || return 1
+    [[ -n $choice ]] || return 1
+    if [[ $choice != *" "* ]]; then
+        args=$(ask "Arguments for $choice, e.g. --qr --open-urls (Enter for none)") || return 1
+        choice+=${args:+ $args}
+    fi
+    printf '%s' "$choice"
+}
+
 # pick_app TITLE: choose an installed app (type to filter; matches anywhere in the name or
 # command) or type a command by hand. Prints the command. With a very long app list it
 # first asks for 3+ letters to narrow it down, which keeps the menu fast.
@@ -133,10 +250,10 @@ pick_app() {
     fi
     disp=$(printf '%s\n' "$apps" | column -t -s$'\t')
     choice=$({ printf '%s\n' "$MANUAL_LABEL"; printf '%s\n' "$disp"; } \
-        | wofi --dmenu -i --width 800 --prompt "$1 - type part of the app name, double-click to pick, Esc exits") || return 1
+        | wofi --dmenu -i --width 800 --prompt "$1 - type part of the app name, double-click to pick, or choose manual command for arguments. Esc exits") || return 1
     [[ -n $choice ]] || return 1
     if [[ $choice == "$MANUAL_LABEL" ]]; then
-        cmd=$(ask "Command to run (Enter confirms, Esc exits)") || return 1
+        cmd=$(pick_command "$1") || return 1
     else
         n=$(printf '%s\n' "$disp" | grep -nxF -- "$choice" | head -1 | cut -d: -f1)
         if [[ -n $n ]]; then cmd=$(printf '%s\n' "$apps" | sed -n "${n}p" | cut -f2)
@@ -148,7 +265,8 @@ pick_app() {
 
 add_flow() {
     local k cmd
-    k=$(ask_free_key "New shortcut, e.g. SUPER + SHIFT + F1 (Esc cancels): ") || exit 0
+    note "Step 1 of 2: press the new shortcut. Step 2: choose the app."
+    k=$(ask_free_key "the new shortcut") || exit 0
     cmd=$(pick_app "App for $k") || exit 0
     change add "$k" "$cmd"
 }
@@ -192,7 +310,7 @@ menu() {
             change set "$key" "$new"
             ;;
         "Change shortcut")
-            nk=$(ask_free_key "New shortcut for $shown, e.g. SUPER + SHIFT + F1 (Esc cancels): ") || exit 0
+            nk=$(ask_free_key "$shown") || exit 0
             change move "$key" "$nk"
             ;;
         "Reset to default"|"Remove shortcut") change reset "$key" ;;
