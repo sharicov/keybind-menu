@@ -17,6 +17,9 @@ if [[ ! -f $LIST ]]; then
     for c in "$SELF/list.lua" "$SELF/share/list.lua"; do [[ -f $c ]] && LIST=$c && break; done
 fi
 
+CAPTURE_PY="$(dirname "$LIST")/capture.py"
+[[ -f $CAPTURE_PY ]] || CAPTURE_PY="$SELF/capture.py"
+
 UI=0      # 1 while running from the wofi menu: messages also go to notifications
 FORCE=0
 ADD_LABEL="+  Add a new shortcut..."
@@ -84,6 +87,31 @@ submap_on() {
 }
 submap_off() { hyprctl dispatch 'hl.dsp.submap("reset")' >/dev/null 2>&1; }
 
+# Pretty capture window (GTK, styled like the menu). Needs python-gobject + gtk3 and capture.py.
+# Returns 0 = got a key, 1 = cancelled, 2 = use the list, 3 = not usable (fall back to wev).
+capture_gtk() {  # $1 = what the shortcut is for, $2 = log file
+    [[ ${KEYBIND_MENU_CAPTURE_UI:-gtk} == wev ]] && return 3
+    [[ -f $CAPTURE_PY ]] || return 3
+    command -v python3 >/dev/null 2>&1 || return 3
+    python3 -c 'import gi; gi.require_version("Gtk","3.0"); gi.require_version("Gdk","3.0"); from gi.repository import Gtk, Gdk' 2>/dev/null || return 3
+    local out rc
+    KBM_IN_SUBMAP=0 KBM_WATCHDOG="" KBM_WEV_PID=""
+    trap 'capture_cleanup' EXIT HUP INT TERM
+    SUBMAP_PAUSED=0
+    if submap_on; then
+        KBM_IN_SUBMAP=1
+        ( sleep 40; submap_off ) >/dev/null 2>&1 &   # safety net: survives if this script is killed
+        KBM_WATCHDOG=$!; disown "$KBM_WATCHDOG" 2>/dev/null
+    fi
+    clog "gtk capture window | submap: paused=$SUBMAP_PAUSED | $SUBMAP_INFO"
+    out=$(python3 "$CAPTURE_PY" "$1" 2>>"${2:-/dev/null}"); rc=$?
+    capture_cleanup
+    trap - EXIT HUP INT TERM
+    clog "gtk capture result: rc=$rc"
+    ((rc == 0)) && printf '%s' "$out"
+    return $rc
+}
+
 # Press the shortcut on the keyboard (needs `wev`). Prints e.g. super+shift+f1.
 # Returns 0 = got a key, 1 = cancelled (Esc), 2 = not possible/timed out (use the typed picker)
 capture_key() {
@@ -91,6 +119,11 @@ capture_key() {
     local log=${XDG_CACHE_HOME:-$HOME/.cache}/keybind-menu/wev.log
     mkdir -p "${log%/*}" && : >"$log" || log=""
     clog() { [[ -n $log ]] && printf '%s\n' "$*" >>"$log"; return 0; }
+    [[ ${KEYBIND_MENU_CAPTURE:-1} == 0 ]] && { clog "capture skipped: KEYBIND_MENU_CAPTURE=0"; return 2; }
+    local grc k
+    k=$(capture_gtk "${CAPTURE_FOR:-}" "$log"); grc=$?
+    if ((grc <= 2)); then ((grc == 0)) && printf '%s' "$k"; return $grc; fi
+    clog "gtk capture not available (rc=$grc), trying wev"
     command -v wev >/dev/null 2>&1 || { clog "capture skipped: wev not installed"; return 2; }
     command -v stdbuf >/dev/null 2>&1 || { clog "capture skipped: stdbuf not found"; return 2; }
     [[ ${KEYBIND_MENU_CAPTURE:-1} == 0 ]] && { clog "capture skipped: KEYBIND_MENU_CAPTURE=0"; return 2; }
@@ -166,14 +199,14 @@ capture_key() {
     return $rc
 }
 
-CAPTURE_LABEL="Press the keys on the keyboard instead (opens a capture window)..."
-CAPTURE_HINT="Click the checkered window, then press your shortcut (e.g. super+i). Your other shortcuts are paused meanwhile. Esc cancels, Tab goes back to the list."
+CAPTURE_LABEL="Press the keys on the keyboard instead..."
+CAPTURE_HINT="Press your desired key combination (e.g. super+i). Your other shortcuts are paused meanwhile. Esc cancels, Tab goes back to the list. (With the wev fallback: click the checkered window first.)"
 
 # Pick modifiers and a key from a list; typing "su" offers super, "ct" or "control" offers ctrl.
 # The first line of the list switches to pressing the keys (needs wev).
 type_key() {
     local acc="" mods m choice w items k rc cap=""
-    if command -v wev >/dev/null 2>&1 && [[ ${KEYBIND_MENU_CAPTURE:-} != 0 ]]; then cap="$CAPTURE_LABEL"$'\n'; fi
+    if [[ ${KEYBIND_MENU_CAPTURE:-} != 0 ]] && { command -v wev >/dev/null 2>&1 || [[ -f $CAPTURE_PY ]]; }; then cap="$CAPTURE_LABEL"$'\n'; fi
     while :; do
         mods=""
         for m in super ctrl alt shift; do [[ $acc == *"$m+"* ]] || mods+="$m"$'\n'; done
@@ -182,7 +215,7 @@ type_key() {
         choice=$(printf '%s\n' "$items" | wofi --dmenu -i --width 700 \
             --prompt "Shortcut for ${1:-the app}: ${acc:-(nothing yet)}  |  type su = super, ct = ctrl/control, then pick the key  |  Esc exits") || return 1
         if [[ $choice == "$CAPTURE_LABEL" ]]; then
-            k=$(capture_key "$CAPTURE_HINT"); rc=$?
+            k=$(CAPTURE_FOR="${1:-}" capture_key "$CAPTURE_HINT"); rc=$?
             case $rc in
                 0) printf '%s' "$k"; return 0 ;;
                 1) return 1 ;;
@@ -206,7 +239,7 @@ ask_free_key() {  # $1 = what the shortcut is for
     local k why rc typed=0
     while :; do
         rc=2
-        if ((!typed)); then k=$(capture_key "$CAPTURE_HINT"); rc=$?; fi
+        if ((!typed)); then k=$(CAPTURE_FOR="$1" capture_key "$CAPTURE_HINT"); rc=$?; fi
         case $rc in
             0) ;;
             1) return 1 ;;

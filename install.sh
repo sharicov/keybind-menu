@@ -63,7 +63,7 @@ if ((${#missing[@]})); then
     fi
 fi
 
-# optional: wev lets you press the new shortcut on the keyboard instead of picking it from a list
+# optional: wev is the fallback for pressing the new shortcut keys when python-gobject/gtk3 are missing
 if ! command -v wev >/dev/null 2>&1 && command -v pacman >/dev/null 2>&1; then
     echo "Optional: 'wev' lets you press the new shortcut keys when adding or changing one."
     read -rp "Install wev with pacman now? [Y/n] " ans || ans=n
@@ -75,6 +75,15 @@ install -Dm755 "$launcher" "$bin/keybind-menu"
 install -Dm644 "$list_src" "$share/list.lua"
 echo "Installed: $bin/keybind-menu"
 echo "Installed: $share/list.lua"
+capture_src=""
+if   [[ -f $here/capture.py ]];       then capture_src="$here/capture.py"
+elif [[ -f $here/share/capture.py ]]; then capture_src="$here/share/capture.py"; fi
+if [[ -n $capture_src ]]; then
+    install -Dm644 "$capture_src" "$share/capture.py"
+    echo "Installed: $share/capture.py"
+else
+    echo "Note: capture.py not found next to install.sh; the key-capture window will use wev instead."
+fi
 
 # 3) PATH for your shell (only if ~/.local/bin isn't already on it)
 add_rc_line() {
