@@ -337,17 +337,31 @@ pick_command() {
         --prompt "$1 - type part of the program name, double-click to pick (arguments come next), Esc exits") || return 1
     [[ -n $choice ]] || return 1
     if [[ $choice != *" "* ]]; then
-        args=$(ask "Arguments for $choice, e.g. --qr --open-urls (Enter for none)") || return 1
+        args=$(ask "Parameters for $choice, e.g. -l eng+heb+rus (Enter adds it as is)") || return 1
         choice+=${args:+ $args}
     fi
     printf '%s' "$choice"
+}
+
+# split_cmd CMD: CMD_PROG = leading VAR=value words plus the program, CMD_ARGS = the rest
+split_cmd() {
+    local rest=$1 w
+    CMD_PROG=""
+    while [[ -n $rest ]]; do
+        w=${rest%%[[:space:]]*}
+        CMD_PROG+="${CMD_PROG:+ }$w"
+        rest=${rest#"$w"}
+        rest=${rest#"${rest%%[![:space:]]*}"}
+        [[ $w == [A-Za-z_]*=* ]] || break
+    done
+    CMD_ARGS=$rest
 }
 
 # pick_app TITLE: choose an installed app (type to filter; matches anywhere in the name or
 # command) or type a command by hand. Prints the command. With a very long app list it
 # first asks for 3+ letters to narrow it down, which keeps the menu fast.
 pick_app() {
-    local apps disp choice n q count cmd
+    local apps disp choice n q count cmd name args
     apps=$(list_apps)
     count=$(grep -c . <<<"$apps")
     if ((count > ${KEYBIND_MENU_APP_LIST_MAX:-250})); then
@@ -366,7 +380,12 @@ pick_app() {
         cmd=$(pick_command "$1") || return 1
     else
         n=$(printf '%s\n' "$disp" | grep -nxF -- "$choice" | head -1 | cut -d: -f1)
-        if [[ -n $n ]]; then cmd=$(printf '%s\n' "$apps" | sed -n "${n}p" | cut -f2)
+        if [[ -n $n ]]; then
+            cmd=$(printf '%s\n' "$apps" | sed -n "${n}p" | cut -f2)
+            name=$(printf '%s\n' "$apps" | sed -n "${n}p" | cut -f1)
+            # extra step: parameters (Enter adds the app as it is)
+            args=$(ask "Parameters for $name, e.g. -l eng+heb+rus (Enter adds it as is)") || return 1
+            cmd+=${args:+ $args}
         else cmd=$choice; fi   # typed text that matched nothing: use it as the command
     fi
     [[ -n $cmd ]] || return 1
@@ -405,7 +424,7 @@ menu() {
     state=$(printf '%s' "$row" | cut -f6)
 
     actions=("Run" "Change app")
-    [[ -n $cmd ]] && actions+=("Change shortcut")
+    [[ -n $cmd ]] && actions+=("Change parameters" "Change shortcut")
     case $state in
         changed) actions+=("Reset to default") ;;
         custom)  actions+=("Remove shortcut") ;;
@@ -417,6 +436,13 @@ menu() {
         "Change app")
             new=$(pick_app "New app for $shown (now: ${cmd:-$label})") || exit 0
             change set "$key" "$new"
+            ;;
+        "Change parameters")
+            split_cmd "$cmd"
+            new=$(ask "New parameters for $CMD_PROG (now: ${CMD_ARGS:-none}). Enter keeps them, - removes all") || exit 0
+            [[ -n $new ]] || exit 0
+            [[ $new == "-" ]] && new=""
+            change set "$key" "$CMD_PROG${new:+ $new}"
             ;;
         "Change shortcut")
             nk=$(ask_free_key "$shown") || exit 0
