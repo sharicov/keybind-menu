@@ -60,7 +60,42 @@ change() {
 }
 
 # one line of typed input via wofi (no entries, so it returns what you typed)
-ask() { wofi --dmenu --width 800 --prompt "$1 (Enter confirms, Esc exits)" </dev/null; }
+# One line of typed text. ask TITLE [HINT [PREFILL]] prints it; returns 1 on Esc.
+# Uses the GTK input window (input.py: arrows, Shift+arrows, Ctrl+A/E, ... all work) and falls
+# back to a wofi prompt. detect_input_ui must run in the main shell so the result is remembered.
+INPUT_PY="$(dirname "$LIST")/input.py"
+[[ -f $INPUT_PY ]] || INPUT_PY="$SELF/input.py"
+HAVE_INPUT=0
+detect_input_ui() {
+    HAVE_INPUT=0
+    [[ ${KEYBIND_MENU_INPUT_UI:-gtk} == wofi ]] && return 0
+    if [[ -f $INPUT_PY ]] && command -v python3 >/dev/null 2>&1 \
+        && python3 -c 'import gi; gi.require_version("Gtk","3.0"); gi.require_version("Gdk","3.0"); from gi.repository import Gtk, Gdk' 2>/dev/null; then
+        HAVE_INPUT=1
+    fi
+    return 0
+}
+ask() {
+    local title=$1 hint=${2:-} pre=${3:-} out rc
+    if ((HAVE_INPUT)); then
+        out=$(python3 "$INPUT_PY" "$title" "$hint" "$pre"); rc=$?
+        if ((rc == 0)); then printf '%s' "$out"; return 0; fi
+        ((rc == 1)) && return 1
+    fi
+    wofi --dmenu --width 800 --prompt "$title${hint:+ - $hint}" </dev/null
+}
+
+# If the typed parameters start with the program's own name, drop it: clean_args PROGRAM ARGS
+clean_args() {
+    local prog=${1##*/} a=$2 first
+    first=${a%%[[:space:]]*}
+    if [[ -n $first && -n $prog && ${first##*/} == "$prog" ]]; then
+        a=${a#"$first"}
+        a=${a#"${a%%[![:space:]]*}"}
+    fi
+    printf '%s' "$a"
+}
+PARAM_HINT="Type only the parameters, without the app name, e.g. -l eng+heb+rus. Press Enter to add the app as it is. Esc goes back."
 
 # While capturing, switch Hyprland to an empty submap so none of your shortcuts fire: every
 # combination (even one that is already in use) then reaches the capture window.
@@ -327,7 +362,7 @@ pick_command() {
     count=$(grep -c . <<<"$execs")
     if ((count > ${KEYBIND_MENU_APP_LIST_MAX:-250})); then
         while :; do
-            q=$(ask "$1: type 3+ letters of the program name (anywhere in it), e.g. trex") || return 1
+            q=$(ask "$1: type 3+ letters of the program name" "Anywhere in the name is fine, e.g. trex. Esc goes back.") || return 1
             ((${#q} >= 3)) && break
         done
         execs=$(grep -iF -- "$q" <<<"$execs")
@@ -337,7 +372,8 @@ pick_command() {
         --prompt "$1 - type part of the program name, double-click to pick (arguments come next), Esc exits") || return 1
     [[ -n $choice ]] || return 1
     if [[ $choice != *" "* ]]; then
-        args=$(ask "Parameters for $choice, e.g. -l eng+heb+rus (Enter adds it as is)") || return 1
+        args=$(ask "Parameters for $choice" "$PARAM_HINT") || return 1
+        args=$(clean_args "$choice" "$args")
         choice+=${args:+ $args}
     fi
     printf '%s' "$choice"
@@ -366,7 +402,7 @@ pick_app() {
     count=$(grep -c . <<<"$apps")
     if ((count > ${KEYBIND_MENU_APP_LIST_MAX:-250})); then
         while :; do
-            q=$(ask "$1: type 3+ letters from the app name (anywhere in it)") || return 1
+            q=$(ask "$1: type 3+ letters from the app name" "Anywhere in the name is fine. Esc goes back.") || return 1
             ((${#q} >= 3)) && break
         done
         apps=$(Q=$q awk -F'\t' '{ if (index(tolower($1), tolower(ENVIRON["Q"])) || index(tolower($2), tolower(ENVIRON["Q"]))) print }' <<<"$apps")
@@ -384,7 +420,9 @@ pick_app() {
             cmd=$(printf '%s\n' "$apps" | sed -n "${n}p" | cut -f2)
             name=$(printf '%s\n' "$apps" | sed -n "${n}p" | cut -f1)
             # extra step: parameters (Enter adds the app as it is)
-            args=$(ask "Parameters for $name, e.g. -l eng+heb+rus (Enter adds it as is)") || return 1
+            split_cmd "$cmd"
+            args=$(ask "Parameters for $name" "$PARAM_HINT") || return 1
+            args=$(clean_args "${CMD_PROG##* }" "$args")
             cmd+=${args:+ $args}
         else cmd=$choice; fi   # typed text that matched nothing: use it as the command
     fi
@@ -394,28 +432,30 @@ pick_app() {
 
 add_flow() {
     local k cmd
-    k=$(ask_free_key "the new shortcut") || exit 0
-    cmd=$(pick_app "App for $k") || exit 0
+    k=$(ask_free_key "the new shortcut") || return 0
+    cmd=$(pick_app "App for $k") || return 0
     change add "$k" "$cmd"
+    return 0
 }
 
-menu() {
-    UI=1
+# One pass of the menu. Returns 0 = show the list again, 1 = stop.
+# Esc in any sub-step goes back to the list; Esc in the list itself (or running something) ends.
+menu_once() {
     local data disp choice n row key cmd state shown label actions act new nk
-    data=$(klua) || exit 1
+    data=$(klua) || return 1
     if [[ -z $data ]]; then
         notify-send "keybind-menu" "No keybinds found" 2>/dev/null
-        exit 1
+        return 1
     fi
     disp=$(printf '%s\n' "$data" | cut -f1,2 | column -t -s$'\t')
 
     choice=$({ printf '%s\n' "$ADD_LABEL"; printf '%s\n' "$disp"; } \
-        | wofi --dmenu -i --width 800 --prompt "Type to search by key or app  |  double-click: run / change  |  + Add new  |  Esc exits") || exit 0
-    [[ -n $choice ]] || exit 0
-    [[ $choice == "$ADD_LABEL" ]] && { add_flow; exit 0; }
+        | wofi --dmenu -i --width 800 --prompt "Type to search by key or app  |  double-click: run / change  |  + Add new  |  Esc exits") || return 1
+    [[ -n $choice ]] || return 1
+    if [[ $choice == "$ADD_LABEL" ]]; then add_flow; return 0; fi
 
     n=$(printf '%s\n' "$disp" | grep -nxF -- "$choice" | head -1 | cut -d: -f1)
-    [[ -n $n ]] || exit 0
+    [[ -n $n ]] || return 0
     row=$(printf '%s\n' "$data" | sed -n "${n}p")
     shown=$(printf '%s' "$row" | cut -f1)
     label=$(printf '%s' "$row" | cut -f2)
@@ -429,27 +469,42 @@ menu() {
         changed) actions+=("Reset to default") ;;
         custom)  actions+=("Remove shortcut") ;;
     esac
-    act=$(printf '%s\n' "${actions[@]}" | wofi --dmenu -i --width 700 --prompt "$shown: $label   (double-click an action, Esc exits)") || exit 0
+    act=$(printf '%s\n' "${actions[@]}" | wofi --dmenu -i --width 700 --prompt "$shown: $label   (double-click an action, Esc goes back)") || return 0
 
     case $act in
-        "Run") run_row "$key" "$cmd" ;;
+        "Run") run_row "$key" "$cmd"; return 1 ;;
         "Change app")
-            new=$(pick_app "New app for $shown (now: ${cmd:-$label})") || exit 0
+            new=$(pick_app "New app for $shown (now: ${cmd:-$label})") || return 0
             change set "$key" "$new"
             ;;
         "Change parameters")
             split_cmd "$cmd"
-            new=$(ask "New parameters for $CMD_PROG (now: ${CMD_ARGS:-none}). Enter keeps them, - removes all") || exit 0
-            [[ -n $new ]] || exit 0
-            [[ $new == "-" ]] && new=""
+            if ((HAVE_INPUT)); then
+                # the current parameters are filled in: edit them in place; clearing the field removes them all
+                new=$(ask "Parameters for $CMD_PROG" "Edit only the parameters, without the app name. Clear the field to remove them all. Esc goes back." "$CMD_ARGS") || return 0
+                new=$(clean_args "${CMD_PROG##* }" "$new")
+                [[ $new == "$CMD_ARGS" ]] && return 0
+            else
+                new=$(ask "Parameters for $CMD_PROG" "Only the parameters, without the app name (now: ${CMD_ARGS:-none}). Enter keeps them, - removes all. Esc goes back.") || return 0
+                [[ -n $new ]] || return 0
+                [[ $new == "-" ]] && new=""
+                new=$(clean_args "${CMD_PROG##* }" "$new")
+            fi
             change set "$key" "$CMD_PROG${new:+ $new}"
             ;;
         "Change shortcut")
-            nk=$(ask_free_key "$shown") || exit 0
+            nk=$(ask_free_key "$shown") || return 0
             change move "$key" "$nk"
             ;;
         "Reset to default"|"Remove shortcut") change reset "$key" ;;
     esac
+    return 0
+}
+
+menu() {
+    UI=1
+    detect_input_ui
+    while menu_once; do :; done
 }
 
 # --force can appear anywhere

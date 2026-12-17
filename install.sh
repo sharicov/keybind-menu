@@ -75,15 +75,17 @@ install -Dm755 "$launcher" "$bin/keybind-menu"
 install -Dm644 "$list_src" "$share/list.lua"
 echo "Installed: $bin/keybind-menu"
 echo "Installed: $share/list.lua"
-capture_src=""
-if   [[ -f $here/capture.py ]];       then capture_src="$here/capture.py"
-elif [[ -f $here/share/capture.py ]]; then capture_src="$here/share/capture.py"; fi
-if [[ -n $capture_src ]]; then
-    install -Dm644 "$capture_src" "$share/capture.py"
-    echo "Installed: $share/capture.py"
-else
-    echo "Note: capture.py not found next to install.sh; the key-capture window will use wev instead."
-fi
+for extra in capture.py input.py; do
+    src=""
+    if   [[ -f $here/$extra ]];       then src="$here/$extra"
+    elif [[ -f $here/share/$extra ]]; then src="$here/share/$extra"; fi
+    if [[ -n $src ]]; then
+        install -Dm644 "$src" "$share/$extra"
+        echo "Installed: $share/$extra"
+    else
+        echo "Note: $extra not found next to install.sh; the matching window will use a fallback (wev / wofi)."
+    fi
+done
 
 # 3) PATH for your shell (only if ~/.local/bin isn't already on it)
 add_rc_line() {

@@ -51,6 +51,10 @@ Your keybinds.lua is **never edited**. Changes are saved to `~/.config/keybind-m
 - **Mouse binds** can't be edited or created.
 - Bind flags such as `locked`/`repeating` are kept when you move or edit a shortcut.
 
+**Typing fields.** Text fields (parameters, search letters) open a small window in the same style with a real text box: arrows, Shift+arrows, Ctrl+arrows (by word), Home/End, Ctrl+Backspace all work, plus emacs keys: `Ctrl+A` start of line, `Ctrl+E` end, `Ctrl+B`/`Ctrl+F` left/right, `Alt+B`/`Alt+F` by word, `Ctrl+K` delete to end, `Ctrl+U` delete to start, `Ctrl+W` delete word. **Change parameters** fills in the current parameters so you edit them in place. Needs `input.py` and python-gobject/gtk3; otherwise a wofi prompt is used (set `KEYBIND_MENU_INPUT_UI=wofi` to force it).
+
+**Navigation.** After adding, changing or resetting a shortcut you are back in the main list. `Esc` in a sub-step goes back one level; `Esc` in the main list closes the menu. Running a shortcut closes the menu.
+
 ## Features
 
 - Human-readable labels generated from your actual config, so they never go stale
