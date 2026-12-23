@@ -40,21 +40,40 @@ The window needs `capture.py` plus `python-gobject` and `gtk3` (present on most 
 
 Shortcuts are shown and typed without spaces and in lower case (`super+shift+f1`, `ctrl+alt+t`), so you can also search the menu for `super+e`. In the Hyprland config the tool still writes the familiar `SUPER + SHIFT + F1` form.
 
-### Caelestia stop/restart commands
+### After a Caelestia update
 
-Checked against Caelestia shell **v2.6.0** and Hyprland **0.57**. The commands behind Caelestia's stop and restart shortcuts have changed several times, so `install.sh` sets them to:
+Caelestia's commands change between versions, sometimes before its own `keybinds.lua` catches up. `install.sh` fixes the affected shortcuts; after a later Caelestia update, run:
+
+```bash
+keybind-menu --update-caelestia
+```
+
+It always sets the shell shortcuts (stop, restart) to call `qs` directly:
 
 | Shortcut (default) | Command |
 | --- | --- |
 | `CTRL + SUPER + SHIFT + R` (stop) | `qs -c caelestia kill` |
 | `CTRL + SUPER + ALT + R` (restart) | `qs -c caelestia kill; qs -c caelestia -n -d` |
 
-Older copies saved in `custom.tsv` (for example a restart shortcut you moved) are updated too. Commands that do anything extra are left alone.
+If you have the rewritten `caelestia-cli` (December 2026, for example `caelestia-cli-git`), it also updates:
 
-- Run it again at any time, for example after `--reset-all`: `keybind-menu --update-caelestia`
-- Skip it: `bash install.sh --no-caelestia`
-- Go back to Caelestia's own command: `keybind-menu --reset "CTRL + SUPER + ALT + R"`
-- Change the commands: edit `SHELL_KILL` and `SHELL_RESTART` at the top of `list.lua`
+| Shortcut (default) | Old | New |
+| --- | --- | --- |
+| `Print` | `caelestia screenshot` | `caelestia screenshot -c` |
+| `SUPER + SHIFT + S`, `SUPER + SHIFT + ALT + S` | global `screenshotFreeze` / `screenshot` | `caelestia screenshot region -e` |
+| `CTRL + ALT + R` | `caelestia record` | `caelestia record toggle` |
+| `SUPER + ALT + R` | `caelestia record -s` | `caelestia record toggle -s` |
+| `SUPER + SHIFT + ALT + R` | `caelestia record -r` | `caelestia record toggle region` |
+| `SUPER + V`, `SUPER + ALT + V` | `caelestia clipboard`, `clipboard -d` | `clipboard pick`, `clipboard delete` |
+| `SUPER + Period` | `caelestia emoji -p` | `caelestia emoji pick` |
+| `SUPER + ALT + L` (restore lock) | uses `caelestia shell -d` | starts the shell with `qs`, then locks |
+
+The screenshot shortcuts are left alone while your running shell still provides the old ones. Older copies saved in `custom.tsv` are updated too, and commands it doesn't recognise are not touched.
+
+- Skip it during install: `bash install.sh --no-caelestia`
+- Go back to Caelestia's own command, for example after switching back to an older CLI: `keybind-menu --reset "SUPER + SHIFT + S"`
+- `--reset-all` also drops these fixes; run `--update-caelestia` again afterwards
+- Change the commands: edit the `SHELL_...` and `SHOT_...` lines at the top of `list.lua`
 
 ### How changes are stored
 
@@ -102,10 +121,10 @@ The installer:
 2. Copies the launcher to `~/.local/bin/keybind-menu` and `list.lua` to `~/.local/share/keybind-menu/`.
 3. Adds `~/.local/bin` to your PATH for your login shell, unless it is already there (fish, zsh, bash, sh/dash/ksh; otherwise it tells you).
 4. Adds the loader line to `~/.config/caelestia/hypr-user.lua`. **Upgrading from v1:** the old `hl.bind(... keybind-menu)` line is removed and replaced by a managed shortcut, so you can now move it from the menu.
-5. Updates Caelestia's shell stop/restart shortcuts (see above).
+5. Updates the commands of Caelestia's own shortcuts (see above).
 6. Adds `SUPER + ALT + K` (through the same conflict check) and reloads Hyprland.
 
-Options: `--no-bind` (skip the default shortcut), `--no-caelestia` (leave the stop/restart shortcuts alone), `--no-path`, `--shell NAME`. Re-running is safe.
+Options: `--no-bind` (skip the default shortcut), `--no-caelestia` (leave Caelestia's own shortcuts alone), `--no-path`, `--shell NAME`. Re-running is safe.
 
 ## Usage
 

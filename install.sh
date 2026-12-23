@@ -25,7 +25,7 @@ usage() {
     cat <<'USAGE'
 Usage: bash install.sh [options]
   --no-bind       do not add the default SUPER + ALT + K shortcut
-  --no-caelestia  do not update Caelestia's shell stop/restart shortcuts
+  --no-caelestia  do not update the commands of Caelestia's own shortcuts
   --no-path       do not touch your shell's PATH
   --shell NAME    set up PATH for this shell (fish, zsh, bash, sh, ...)
                   default: your login shell ($SHELL)
@@ -159,7 +159,7 @@ elif [[ -f $main_cfg ]] && grep -qF "keybind-menu" "$main_cfg"; then
 fi
 
 lua "$share/list.lua" init   # creates custom.tsv / custom.lua
-# Caelestia's stop/restart commands changed; also fixes old copies saved in custom.tsv
+# Caelestia's restart, screenshot, record... commands changed; also fixes old copies saved in custom.tsv
 if ((want_caelestia)); then
     lua "$share/list.lua" caelestia || echo "Could not update them; retry with: keybind-menu --update-caelestia"
 fi

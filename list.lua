@@ -9,7 +9,7 @@
 --   lua list.lua add KEY CMD      add a new shortcut
 --   lua list.lua reset KEY        undo your change to KEY (or remove a shortcut you added)
 --   lua list.lua reset-all        drop every custom change (keeps the keybind-menu launcher bind)
---   lua list.lua caelestia        point the Caelestia shell stop/restart shortcuts at the current commands
+--   lua list.lua caelestia        update Caelestia's own shortcuts to the commands your version understands
 --   lua list.lua init|gen         (re)write custom.lua from custom.tsv
 --
 -- Your edits live in ~/.config/keybind-menu/custom.tsv. Every change regenerates
@@ -27,9 +27,15 @@ local GEN = os.getenv("KEYBIND_MENU_LUA") or (store_dir .. "custom.lua")
 local FORCE = os.getenv("KBM_FORCE") == "1"
 
 -- EDIT HERE: how the Caelestia shell is stopped and restarted (checked against shell v2.6.0).
--- These call qs directly, so they don't depend on which options your caelestia-cli version has.
+-- SHELL_START is also used to start it. These call qs directly, so they don't depend on which options your caelestia-cli version has.
 local SHELL_KILL = "qs -c caelestia kill"
 local SHELL_RESTART = "qs -c caelestia kill; qs -c caelestia -n -d"
+local SHELL_START = "qs -c caelestia -n -d"
+-- EDIT HERE: screenshots with the new caelestia-cli (the C++ rewrite, December 2026).
+-- -e = annotate afterwards, -c = copy to the clipboard, -s PATH = save
+local SHOT_SCREEN = "caelestia screenshot -c"
+local SHOT_REGION = "caelestia screenshot region -e"
+local SHOT_REGION_CLIP = "caelestia screenshot region -c"
 
 local function fail(msg, code) io.stderr:write(msg .. "\n"); os.exit(code or 1) end
 local function sh(s) return "'" .. tostring(s):gsub("'", "'\\''") .. "'" end
@@ -258,15 +264,15 @@ local function load_base()
   local entries = {}
   for _, r in ipairs(rows) do
     local a, label, cmd = r[2], nil, ""
+    local var = rev[r[1]:gsub("%s+", ""):lower()]
     if type(a) == "table" then label, cmd = a.label, a.cmd
     elseif type(a) == "string" then label = a
     else
-      local n = rev[r[1]:gsub("%s+", ""):lower()]
-      label = n and humanize(n) or "Custom action"
+      label = var and humanize(var) or "Custom action"
     end
     entries[#entries + 1] = {
       raw = r[1], label = clean(label or "Custom action"), cmd = clean(cmd or ""),
-      flags = ser(r.opts), from = "", state = "base", base = true,
+      flags = ser(r.opts), from = "", state = "base", base = true, var = var,
       mouse = tostring(r[1]):lower():match("mouse:") ~= nil or (type(r.opts) == "table" and r.opts.mouse == true),
     }
   end
@@ -521,7 +527,65 @@ local function current_shell_cmd(cmd)
   local s = table.concat(seq, " ")
   if s == "kill" then return SHELL_KILL end
   if s == "restart" or s == "kill start" then return SHELL_RESTART end
+  if s == "start" then return SHELL_START end
   return nil
+end
+
+-- The rewritten caelestia-cli uses subcommands (record toggle) instead of options (record -s).
+-- It still calls itself 1.1.4, so look at its help text rather than its version.
+local function output(cmd)
+  local p = io.popen(cmd .. " 2>&1 </dev/null")
+  if not p then return "" end
+  local s = p:read("a") or ""
+  p:close()
+  return s
+end
+local function has_new_cli()
+  return output("caelestia record --help"):find("toggle-pause", 1, true) ~= nil
+end
+
+-- Old command -> the new CLI's form, or nil when nothing needs to change
+local function new_cli_cmd(cmd, shot_removed)
+  local g = cmd:match("^hyprctl dispatch 'hl%.dsp%.global%(\"caelestia:(%w+)\"%)'$")
+  if g then
+    if not shot_removed then return nil end
+    if g == "screenshot" or g == "screenshotFreeze" then return SHOT_REGION end
+    if g == "screenshotClip" or g == "screenshotFreezeClip" then return SHOT_REGION_CLIP end
+    return nil
+  end
+  local pre, rest = cmd:match("^(pkill fuzzel %|%| )(.*)$")
+  if not pre then pre, rest = "", cmd end
+  if rest:match("[|;&<>$`(]") then return nil end
+  local prog, sub, tail = rest:match("^(%S+)%s+(%S+)%s*(.-)%s*$")
+  if not prog or prog:match("[^/]*$") ~= "caelestia" then return nil end
+  if sub == "shell" then   -- messages to the shell now go through "shell ipc"
+    if tail == "-s" or tail == "--show" then return prog .. " shell ipc" end
+    if tail == "-l" or tail == "--log" then return prog .. " shell log" end
+    local first = tail:match("^[%a]%S*")
+    local known = { start = true, restart = true, stop = true, log = true, ipc = true }
+    if first and not known[first] then return prog .. " shell ipc " .. tail end
+    return nil
+  end
+  -- only plain options are translated; anything with a value or a subcommand is left alone
+  local long = { ["--region"] = "r", ["--freeze"] = "f", ["--sound"] = "s", ["--pause"] = "p",
+                 ["--clipboard"] = "c", ["--delete"] = "d", ["--picker"] = "p" }
+  local has = {}
+  for w in tail:gmatch("%S+") do
+    local letters = long[w] or w:match("^%-(%a+)$")
+    if not letters then return nil end
+    for c in letters:gmatch(".") do has[c] = true end
+  end
+  local function only(set) for c in pairs(has) do if not set:find(c, 1, true) then return false end end return true end
+  local new
+  if sub == "screenshot" then
+    if tail == "" then return pre .. SHOT_SCREEN end
+    if has.r and only("rf") then return pre .. SHOT_REGION end
+  elseif sub == "record" and only("rspc") then
+    if has.p then new = "toggle-pause"
+    else new = "toggle" .. (has.r and " region" or "") .. (has.s and " -s" or "") .. (has.c and " -c" or "") end
+  elseif sub == "clipboard" and only("d") then new = has.d and "delete" or "pick"
+  elseif sub == "emoji" and has.p and only("p") then new = "pick" end
+  return new and (pre .. prog .. " " .. sub .. " " .. new) or nil
 end
 
 ---------------------------------------------------------------------------
@@ -599,8 +663,17 @@ elseif name == "reset-all" then
 
 elseif name == "caelestia" then
   local ops, n = load_ops(), 0
+  local new_cli = has_new_cli()
+  -- newer shells dropped the screenshot global shortcuts; keep them if yours still registers them
+  local shot_removed = new_cli and not output("hyprctl globalshortcuts"):find("caelestia:screenshot", 1, true)
   for _, e in ipairs(effective(ops)) do
     local new = current_shell_cmd(e.cmd)
+    if not new and new_cli then
+      new = new_cli_cmd(e.cmd, shot_removed)
+      if e.base and e.cmd == "" and e.var == "kbRestoreLock" then   -- a Lua function that runs "caelestia shell -d"
+        new = SHELL_START .. "; sleep 1; hyprctl dispatch 'hl.dsp.global(\"caelestia:lock\")'"
+      end
+    end
     if new and new ~= e.cmd then
       if e.base then
         ops[#ops + 1] = { op = "U", key = e.raw }
@@ -609,10 +682,10 @@ elseif name == "caelestia" then
         for _, o in ipairs(ops) do if o.op == "B" and o.key == e.raw and o.cmd == e.cmd then o.cmd = new end end
       end
       n = n + 1
-      print(shown(e.raw) .. ": " .. e.cmd .. " -> " .. new)
+      print(shown(e.raw) .. ": " .. (e.cmd ~= "" and e.cmd or e.label) .. " -> " .. new)
     end
   end
-  if n > 0 then save_ops(ops) else print("Caelestia shell shortcuts are already up to date.") end
+  if n > 0 then save_ops(ops) else print("Caelestia shortcuts are already up to date.") end
 
 elseif name == "init" or name == "gen" then
   save_ops(load_ops())

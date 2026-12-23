@@ -8,7 +8,7 @@
 #   keybind-menu --add  "KEY" "CMD"    add a new shortcut
 #   keybind-menu --reset "KEY"         undo your change (or remove a shortcut you added)
 #   keybind-menu --reset-all           drop all custom changes
-#   keybind-menu --update-caelestia    use the current commands on Caelestia's stop/restart shortcuts
+#   keybind-menu --update-caelestia    fix Caelestia's own shortcuts after a Caelestia update
 #   keybind-menu --capture-test        try the press-the-keys window and show what happened
 #   add --force to skip the "is this command installed?" check
 set -u
