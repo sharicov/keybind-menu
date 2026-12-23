@@ -40,6 +40,22 @@ The window needs `capture.py` plus `python-gobject` and `gtk3` (present on most 
 
 Shortcuts are shown and typed without spaces and in lower case (`super+shift+f1`, `ctrl+alt+t`), so you can also search the menu for `super+e`. In the Hyprland config the tool still writes the familiar `SUPER + SHIFT + F1` form.
 
+### Caelestia stop/restart commands
+
+Checked against Caelestia shell **v2.6.0** and Hyprland **0.57**. The commands behind Caelestia's stop and restart shortcuts have changed several times, so `install.sh` sets them to:
+
+| Shortcut (default) | Command |
+| --- | --- |
+| `CTRL + SUPER + SHIFT + R` (stop) | `qs -c caelestia kill` |
+| `CTRL + SUPER + ALT + R` (restart) | `qs -c caelestia kill; qs -c caelestia -n -d` |
+
+Older copies saved in `custom.tsv` (for example a restart shortcut you moved) are updated too. Commands that do anything extra are left alone.
+
+- Run it again at any time, for example after `--reset-all`: `keybind-menu --update-caelestia`
+- Skip it: `bash install.sh --no-caelestia`
+- Go back to Caelestia's own command: `keybind-menu --reset "CTRL + SUPER + ALT + R"`
+- Change the commands: edit `SHELL_KILL` and `SHELL_RESTART` at the top of `list.lua`
+
 ### How changes are stored
 
 Your keybinds.lua is **never edited**. Changes are saved to `~/.config/keybind-menu/custom.tsv`, and a generated `~/.config/keybind-menu/custom.lua` unbinds the old key and binds the new one. The installer adds one loader line to `~/.config/caelestia/hypr-user.lua` (which Caelestia loads after its own config and doesn't overwrite on updates). Every change runs `hyprctl reload`, then reports config errors that mention keybind-menu.
@@ -86,9 +102,10 @@ The installer:
 2. Copies the launcher to `~/.local/bin/keybind-menu` and `list.lua` to `~/.local/share/keybind-menu/`.
 3. Adds `~/.local/bin` to your PATH for your login shell, unless it is already there (fish, zsh, bash, sh/dash/ksh; otherwise it tells you).
 4. Adds the loader line to `~/.config/caelestia/hypr-user.lua`. **Upgrading from v1:** the old `hl.bind(... keybind-menu)` line is removed and replaced by a managed shortcut, so you can now move it from the menu.
-5. Adds `SUPER + ALT + K` (through the same conflict check) and reloads Hyprland.
+5. Updates Caelestia's shell stop/restart shortcuts (see above).
+6. Adds `SUPER + ALT + K` (through the same conflict check) and reloads Hyprland.
 
-Options: `--no-bind` (skip the default shortcut), `--no-path`, `--shell NAME`. Re-running is safe.
+Options: `--no-bind` (skip the default shortcut), `--no-caelestia` (leave the stop/restart shortcuts alone), `--no-path`, `--shell NAME`. Re-running is safe.
 
 ## Usage
 
@@ -116,7 +133,7 @@ Typed input (new key, manual command) uses a wofi prompt with an empty list: typ
 ## How it works
 
 1. `list.lua` defines a fake `hl` whose `hl.dsp.*` functions return labels instead of dispatchers, plus a stub of Caelestia's `utils.functions`.
-2. It loads your real `variables.lua` and `keybinds.lua`, recording every `hl.bind` (key, label, command, flags).
+2. It loads your real `variables.lua`, your overrides from `~/.config/caelestia/hypr-vars.lua`, and `keybinds.lua`, recording every `hl.bind` (key, label, command, flags).
 3. It then applies your saved changes from `custom.tsv` (an unbind or a bind each), giving the effective list.
 4. Edits rewrite `custom.tsv` and regenerate `custom.lua`; `keybind-menu` reloads Hyprland.
 

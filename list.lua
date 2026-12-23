@@ -9,6 +9,7 @@
 --   lua list.lua add KEY CMD      add a new shortcut
 --   lua list.lua reset KEY        undo your change to KEY (or remove a shortcut you added)
 --   lua list.lua reset-all        drop every custom change (keeps the keybind-menu launcher bind)
+--   lua list.lua caelestia        point the Caelestia shell stop/restart shortcuts at the current commands
 --   lua list.lua init|gen         (re)write custom.lua from custom.tsv
 --
 -- Your edits live in ~/.config/keybind-menu/custom.tsv. Every change regenerates
@@ -24,6 +25,11 @@ local store_dir = cfg_home .. "/keybind-menu/"
 local STORE = os.getenv("KEYBIND_MENU_STORE") or (store_dir .. "custom.tsv")
 local GEN = os.getenv("KEYBIND_MENU_LUA") or (store_dir .. "custom.lua")
 local FORCE = os.getenv("KBM_FORCE") == "1"
+
+-- EDIT HERE: how the Caelestia shell is stopped and restarted (checked against shell v2.6.0).
+-- These call qs directly, so they don't depend on which options your caelestia-cli version has.
+local SHELL_KILL = "qs -c caelestia kill"
+local SHELL_RESTART = "qs -c caelestia kill; qs -c caelestia -n -d"
 
 local function fail(msg, code) io.stderr:write(msg .. "\n"); os.exit(code or 1) end
 local function sh(s) return "'" .. tostring(s):gsub("'", "'\\''") .. "'" end
@@ -216,6 +222,20 @@ local function load_base()
     }
   end
 
+  -- like Caelestia's hyprland.lua: your hypr-vars.lua overrides variables.lua before the keybinds load
+  local user_dir = cfg_home .. "/caelestia/"
+  package.path = package.path .. ";" .. user_dir .. "?.lua"
+  local okv, vars = pcall(require, "variables")
+  local vf = io.open(user_dir .. "hypr-vars.lua", "r")
+  if vf then
+    vf:close()
+    local oko, over = pcall(dofile, user_dir .. "hypr-vars.lua")
+    if not oko then io.stderr:write("hypr-vars.lua failed: " .. tostring(over) .. "\n")
+    elseif okv and type(vars) == "table" and type(over) == "table" then
+      for k, v in pairs(over) do vars[k] = v end
+    end
+  end
+
   local ok, err = pcall(dofile, keybinds_file)
   if not ok then io.stderr:write("keybinds.lua failed: " .. tostring(err) .. "\n") end
 
@@ -229,7 +249,6 @@ local function load_base()
     if type(v) == "string" then rev[v:gsub("%s+", ""):lower()] = name
     elseif type(v) == "table" then for _, x in pairs(v) do walk(x, name) end end
   end
-  local okv, vars = pcall(require, "variables")
   if okv and type(vars) == "table" then
     for k, v in pairs(vars) do
       if type(k) == "string" and k:match("^kb") then walk(v, k) end
@@ -465,6 +484,47 @@ local function valid_new_key(keystr, entries)
 end
 
 ---------------------------------------------------------------------------
+-- Caelestia shell stop/restart commands: recognise every form used so far, e.g.
+--   qs -c caelestia kill; sleep .1; caelestia shell -d   |   caelestia shell -r -d   |   caelestia shell restart -d
+-- Returns the current command, or nil when cmd is anything else (or does something extra).
+---------------------------------------------------------------------------
+local function shell_part(part)
+  local w = {}
+  for x in part:gmatch("%S+") do w[#w + 1] = x end
+  local prog = (w[1] or ""):match("[^/]*$")
+  if prog == "sleep" then return "sleep" end
+  local first
+  if prog == "caelestia" and w[2] == "shell" then first = 3
+  elseif (prog == "qs" or prog == "quickshell") and w[2] == "-c" and w[3] == "caelestia" then first = 4
+  else return nil end
+  local kind = "start"
+  for i = first, #w do
+    local a = w[i]
+    if a == "-k" or a == "--kill" or a == "kill" or a == "stop" then kind = "kill"
+    elseif a == "-r" or a == "--restart" or a == "restart" or a == "-rd" or a == "-dr" then kind = "restart"
+    elseif not (a == "-d" or a == "--daemon" or a == "--daemonize" or a == "-n" or a == "--no-duplicate" or a == "start") then
+      return nil
+    end
+  end
+  return kind
+end
+
+local function current_shell_cmd(cmd)
+  local seq = {}
+  for part in cmd:gmatch("[^;&]+") do
+    if part:match("%S") then
+      local kind = shell_part(part)
+      if not kind then return nil end
+      if kind ~= "sleep" then seq[#seq + 1] = kind end
+    end
+  end
+  local s = table.concat(seq, " ")
+  if s == "kill" then return SHELL_KILL end
+  if s == "restart" or s == "kill start" then return SHELL_RESTART end
+  return nil
+end
+
+---------------------------------------------------------------------------
 -- Commands
 ---------------------------------------------------------------------------
 local name = arg[1] or "list"
@@ -536,6 +596,23 @@ elseif name == "reset-all" then
   local ops = drop(load_ops(), function(o) return not (o.op == "B" and o.cmd:match("keybind%-menu$")) end)
   save_ops(ops)
   print("All custom changes removed (the keybind-menu launcher shortcut was kept).")
+
+elseif name == "caelestia" then
+  local ops, n = load_ops(), 0
+  for _, e in ipairs(effective(ops)) do
+    local new = current_shell_cmd(e.cmd)
+    if new and new ~= e.cmd then
+      if e.base then
+        ops[#ops + 1] = { op = "U", key = e.raw }
+        ops[#ops + 1] = { op = "B", key = e.raw, cmd = new, flags = e.flags, from = "" }
+      else   -- a shortcut you moved or added: it holds its own copy of the command
+        for _, o in ipairs(ops) do if o.op == "B" and o.key == e.raw and o.cmd == e.cmd then o.cmd = new end end
+      end
+      n = n + 1
+      print(shown(e.raw) .. ": " .. e.cmd .. " -> " .. new)
+    end
+  end
+  if n > 0 then save_ops(ops) else print("Caelestia shell shortcuts are already up to date.") end
 
 elseif name == "init" or name == "gen" then
   save_ops(load_ops())

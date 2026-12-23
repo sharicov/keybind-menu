@@ -8,6 +8,7 @@
 #   keybind-menu --add  "KEY" "CMD"    add a new shortcut
 #   keybind-menu --reset "KEY"         undo your change (or remove a shortcut you added)
 #   keybind-menu --reset-all           drop all custom changes
+#   keybind-menu --update-caelestia    use the current commands on Caelestia's stop/restart shortcuts
 #   keybind-menu --capture-test        try the press-the-keys window and show what happened
 #   add --force to skip the "is this command installed?" check
 set -u
@@ -25,7 +26,7 @@ FORCE=0
 ADD_LABEL="+  Add a new shortcut..."
 MANUAL_LABEL="Type a command manually (with arguments)..."
 
-usage() { sed -n '2,12p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,13p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
 
 say() {
     printf '%s\n' "$*"
@@ -531,5 +532,6 @@ case ${1:-} in
     --move)      shift; need "$@"; (($# >= 2)) || { usage >&2; exit 2; }; change move "$1" "$2" ;;
     --reset)     shift; need "$@"; change reset "$1" ;;
     --reset-all) change reset-all ;;
+    --update-caelestia) change caelestia ;;
     *)           usage >&2; exit 2 ;;
 esac

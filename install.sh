@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # keybind-menu v2 installer. Run it from the downloaded or extracted folder:
-#   bash install.sh [--no-bind] [--no-path] [--shell NAME]
+#   bash install.sh [--no-bind] [--no-caelestia] [--no-path] [--shell NAME]
 # Works whether list.lua sits next to this script or inside a share/ folder.
 set -euo pipefail
 
@@ -15,6 +15,7 @@ main_cfg="$cfg_home/hypr/hyprland.lua"
 default_key='SUPER + ALT + K'
 
 want_bind=1
+want_caelestia=1
 want_path=1
 shell_name=$(basename "${SHELL:-sh}")
 
@@ -24,6 +25,7 @@ usage() {
     cat <<'USAGE'
 Usage: bash install.sh [options]
   --no-bind       do not add the default SUPER + ALT + K shortcut
+  --no-caelestia  do not update Caelestia's shell stop/restart shortcuts
   --no-path       do not touch your shell's PATH
   --shell NAME    set up PATH for this shell (fish, zsh, bash, sh, ...)
                   default: your login shell ($SHELL)
@@ -34,6 +36,7 @@ USAGE
 while (($#)); do
     case $1 in
         --no-bind) want_bind=0 ;;
+        --no-caelestia) want_caelestia=0 ;;
         --no-path) want_path=0 ;;
         --shell)   shift; shell_name=${1:?--shell needs a name} ;;
         -h|--help) usage; exit 0 ;;
@@ -156,6 +159,10 @@ elif [[ -f $main_cfg ]] && grep -qF "keybind-menu" "$main_cfg"; then
 fi
 
 lua "$share/list.lua" init   # creates custom.tsv / custom.lua
+# Caelestia's stop/restart commands changed; also fixes old copies saved in custom.tsv
+if ((want_caelestia)); then
+    lua "$share/list.lua" caelestia || echo "Could not update them; retry with: keybind-menu --update-caelestia"
+fi
 reload() { if command -v hyprctl >/dev/null 2>&1; then hyprctl reload >/dev/null 2>&1 || true; sleep 0.5; fi; }
 reload
 
