@@ -31,6 +31,8 @@ local FORCE = os.getenv("KBM_FORCE") == "1"
 local SHELL_KILL = "qs -c caelestia kill"
 local SHELL_RESTART = "qs -c caelestia kill; qs -c caelestia -n -d"
 local SHELL_START = "qs -c caelestia -n -d"
+-- EDIT HERE: names shown in the menu for those two shortcuts
+local NAME_RESTART, NAME_KILL = "caelestia restart", "caelestia stop"
 -- EDIT HERE: screenshots with the new caelestia-cli (the C++ rewrite, December 2026).
 -- -e = annotate afterwards, -c = copy to the clipboard, -s PATH = save
 local SHOT_SCREEN = "caelestia screenshot -c"
@@ -347,6 +349,8 @@ local function has_unbind(ops, key)
 end
 
 -- effective list = keybinds.lua, then your saved changes applied on top
+local current_shell_cmd   -- defined below
+
 local function effective(ops)
   local entries = load_base()
   local unbound = {}
@@ -361,6 +365,12 @@ local function effective(ops)
         label = "Run: " .. o.cmd .. "  [custom]", state = changed and "changed" or "custom",
       }
     end
+  end
+  -- show the shell restart/stop commands by name, whichever form they have
+  for _, e in ipairs(entries) do
+    local c = current_shell_cmd(e.cmd)
+    local name = (c == SHELL_RESTART and NAME_RESTART) or (c == SHELL_KILL and NAME_KILL)
+    if name then e.label = name .. (e.base and "" or "  [custom]") end
   end
   return entries
 end
@@ -515,7 +525,7 @@ local function shell_part(part)
   return kind
 end
 
-local function current_shell_cmd(cmd)
+current_shell_cmd = function(cmd)
   local seq = {}
   for part in cmd:gmatch("[^;&]+") do
     if part:match("%S") then
@@ -664,13 +674,16 @@ elseif name == "reset-all" then
 elseif name == "caelestia" then
   local ops, n = load_ops(), 0
   local new_cli = has_new_cli()
+  local kf = io.open(keybinds_file, "r")   -- newer dotfiles (unstable branch) already use "shell start -d"
+  local old_start = kf ~= nil and kf:read("a"):find("caelestia shell -d", 1, true) ~= nil
+  if kf then kf:close() end
   -- newer shells dropped the screenshot global shortcuts; keep them if yours still registers them
   local shot_removed = new_cli and not output("hyprctl globalshortcuts"):find("caelestia:screenshot", 1, true)
   for _, e in ipairs(effective(ops)) do
     local new = current_shell_cmd(e.cmd)
     if not new and new_cli then
       new = new_cli_cmd(e.cmd, shot_removed)
-      if e.base and e.cmd == "" and e.var == "kbRestoreLock" then   -- a Lua function that runs "caelestia shell -d"
+      if e.base and e.cmd == "" and e.var == "kbRestoreLock" and old_start then   -- a Lua function that runs "caelestia shell -d"
         new = SHELL_START .. "; sleep 1; hyprctl dispatch 'hl.dsp.global(\"caelestia:lock\")'"
       end
     end

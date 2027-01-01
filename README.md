@@ -55,6 +55,8 @@ It always sets the shell shortcuts (stop, restart) to call `qs` directly:
 | `CTRL + SUPER + SHIFT + R` (stop) | `qs -c caelestia kill` |
 | `CTRL + SUPER + ALT + R` (restart) | `qs -c caelestia kill; qs -c caelestia -n -d` |
 
+In the menu they are listed as **caelestia restart** and **caelestia stop**, so you can search for those names.
+
 If you have the rewritten `caelestia-cli` (December 2026, for example `caelestia-cli-git`), it also updates:
 
 | Shortcut (default) | Old | New |
@@ -70,6 +72,7 @@ If you have the rewritten `caelestia-cli` (December 2026, for example `caelestia
 
 The screenshot shortcuts are left alone while your running shell still provides the old ones. Older copies saved in `custom.tsv` are updated too, and commands it doesn't recognise are not touched.
 
+- Caelestia's `unstable` dotfiles already use the new commands; there only the stop/restart shortcuts are changed.
 - Skip it during install: `bash install.sh --no-caelestia`
 - Go back to Caelestia's own command, for example after switching back to an older CLI: `keybind-menu --reset "SUPER + SHIFT + S"`
 - `--reset-all` also drops these fixes; run `--update-caelestia` again afterwards
@@ -82,7 +85,7 @@ Your keybinds.lua is **never edited**. Changes are saved to `~/.config/keybind-m
 ### What can and can't be changed
 
 - **Change app**: works on every shortcut except mouse binds. On a built-in action (workspace switching, close window...) it replaces the action with your command. Use Reset to get it back.
-- **Change shortcut**: works for **command binds** (those labelled `Run: ...`, including Caelestia's global shortcuts) and for ones you added. Built-in actions and Lua-function binds can't be moved because their action can't be copied to a new key; keybind-menu tells you so.
+- **Change shortcut**: works for **command binds** (those labelled `Run: ...`, `caelestia restart` and `caelestia stop`, including Caelestia's global shortcuts) and for ones you added. Built-in actions and Lua-function binds can't be moved because their action can't be copied to a new key; keybind-menu tells you so.
 - **Mouse binds** can't be edited or created.
 - Bind flags such as `locked`/`repeating` are kept when you move or edit a shortcut.
 
