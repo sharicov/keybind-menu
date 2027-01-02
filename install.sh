@@ -159,7 +159,8 @@ elif [[ -f $main_cfg ]] && grep -qF "keybind-menu" "$main_cfg"; then
 fi
 
 lua "$share/list.lua" init   # creates custom.tsv / custom.lua
-# Caelestia's restart, screenshot, record... commands changed; also fixes old copies saved in custom.tsv
+# Caelestia's restart, screenshot, record... commands changed; also fixes old copies saved in custom.tsv.
+# Asks before each replacement or removal.
 if ((want_caelestia)); then
     lua "$share/list.lua" caelestia || echo "Could not update them; retry with: keybind-menu --update-caelestia"
 fi

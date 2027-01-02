@@ -42,13 +42,17 @@ Shortcuts are shown and typed without spaces and in lower case (`super+shift+f1`
 
 ### After a Caelestia update
 
-Caelestia's commands change between versions, sometimes before its own `keybinds.lua` catches up. `install.sh` fixes the affected shortcuts; after a later Caelestia update, run:
+Caelestia's commands change between versions, sometimes before its own `keybinds.lua` catches up. `install.sh` offers to fix the affected shortcuts; after a later Caelestia update, run:
 
 ```bash
 keybind-menu --update-caelestia
 ```
 
-It always sets the shell shortcuts (stop, restart) to call `qs` directly:
+**It asks before every replacement or removal**, showing the command now and after. Press `y` to accept; anything else leaves the shortcut as it is. `--update-caelestia --yes` accepts everything.
+
+It also offers to remove fixes you no longer need, when Caelestia's own shortcut on that key now does the same. Shortcuts you added yourself are never offered for removal.
+
+It offers to set the shell shortcuts (stop, restart) to call `qs` directly:
 
 | Shortcut (default) | Command |
 | --- | --- |
@@ -72,7 +76,7 @@ If you have the rewritten `caelestia-cli` (December 2026, for example `caelestia
 
 The screenshot shortcuts are left alone while your running shell still provides the old ones. Older copies saved in `custom.tsv` are updated too, and commands it doesn't recognise are not touched.
 
-- Caelestia's `unstable` dotfiles already use the new commands; there only the stop/restart shortcuts are changed.
+- Caelestia's dotfiles from 28 December 2026 onwards already use the new commands; there only the stop/restart shortcuts need changing.
 - Skip it during install: `bash install.sh --no-caelestia`
 - Go back to Caelestia's own command, for example after switching back to an older CLI: `keybind-menu --reset "SUPER + SHIFT + S"`
 - `--reset-all` also drops these fixes; run `--update-caelestia` again afterwards

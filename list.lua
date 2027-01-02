@@ -9,7 +9,7 @@
 --   lua list.lua add KEY CMD      add a new shortcut
 --   lua list.lua reset KEY        undo your change to KEY (or remove a shortcut you added)
 --   lua list.lua reset-all        drop every custom change (keeps the keybind-menu launcher bind)
---   lua list.lua caelestia        update Caelestia's own shortcuts to the commands your version understands
+--   lua list.lua caelestia        update Caelestia's own shortcuts, asking before each change (--yes: don't ask)
 --   lua list.lua init|gen         (re)write custom.lua from custom.tsv
 --
 -- Your edits live in ~/.config/keybind-menu/custom.tsv. Every change regenerates
@@ -342,6 +342,10 @@ local function drop(ops, pred)
   local r = {}
   for _, o in ipairs(ops) do if not pred(o) then r[#r + 1] = o end end
   return r
+end
+local function norm_key(raw) return (raw:gsub("%s+", ""):lower()) end
+local function norm_cmd(cmd)   -- "screenshot" alone means "screenshot screen"
+  return (cmd:gsub("%s+", " "):gsub("caelestia screenshot screen", "caelestia screenshot"))
 end
 local function has_unbind(ops, key)
   for _, o in ipairs(ops) do if o.op == "U" and o.key == key then return true end end
@@ -679,26 +683,57 @@ elseif name == "caelestia" then
   if kf then kf:close() end
   -- newer shells dropped the screenshot global shortcuts; keep them if yours still registers them
   local shot_removed = new_cli and not output("hyprctl globalshortcuts"):find("caelestia:screenshot", 1, true)
+  local skipped, asked = 0, 0
+  -- nothing is changed without a yes; no answer (for example no terminal) counts as no
+  local function confirm(what, from, to)
+    asked = asked + 1
+    io.write("\n" .. what .. "\n  now:   " .. from .. "\n  after: " .. to .. "\n")
+    if arg[2] == "--yes" then return true end
+    io.write("Change it? [y/N] ")
+    io.flush()
+    local a = (io.read("l") or ""):lower():gsub("%s+", "")
+    if a == "y" or a == "yes" then return true end
+    io.write("\nLeft as it is.\n")
+    skipped = skipped + 1
+    return false
+  end
+  local defaults = {}
+  for _, e in ipairs(load_base()) do defaults[norm_key(e.raw)] = e end
+  local restore_cmd = SHELL_START .. "; sleep 1; hyprctl dispatch 'hl.dsp.global(\"caelestia:lock\")'"
+
   for _, e in ipairs(effective(ops)) do
-    local new = current_shell_cmd(e.cmd)
-    if not new and new_cli then
-      new = new_cli_cmd(e.cmd, shot_removed)
-      if e.base and e.cmd == "" and e.var == "kbRestoreLock" and old_start then   -- a Lua function that runs "caelestia shell -d"
-        new = SHELL_START .. "; sleep 1; hyprctl dispatch 'hl.dsp.global(\"caelestia:lock\")'"
+    -- a saved fix that Caelestia's own shortcut on the same key no longer needs
+    local d = not e.base and e.from == "" and e.state == "changed" and defaults[norm_key(e.raw)]
+    local same = d and d.flags == e.flags and d.cmd ~= "" and norm_cmd(d.cmd) == norm_cmd(e.cmd)
+    if d and new_cli and not old_start and d.var == "kbRestoreLock" and e.cmd == restore_cmd then same = true end
+    if same then
+      if confirm("REMOVE saved change on " .. shown(e.raw) .. " (Caelestia's default now does the same)",
+                 e.cmd, (d.cmd ~= "" and d.cmd or d.label) .. "  (default)") then
+        ops = drop(ops, function(o) return o.key == e.raw end)
+        n = n + 1
       end
-    end
-    if new and new ~= e.cmd then
-      if e.base then
-        ops[#ops + 1] = { op = "U", key = e.raw }
-        ops[#ops + 1] = { op = "B", key = e.raw, cmd = new, flags = e.flags, from = "" }
-      else   -- a shortcut you moved or added: it holds its own copy of the command
-        for _, o in ipairs(ops) do if o.op == "B" and o.key == e.raw and o.cmd == e.cmd then o.cmd = new end end
+    else
+      local new = current_shell_cmd(e.cmd)
+      if not new and new_cli then
+        new = new_cli_cmd(e.cmd, shot_removed)
+        if e.base and e.cmd == "" and e.var == "kbRestoreLock" and old_start then   -- a Lua function that runs "caelestia shell -d"
+          new = restore_cmd
+        end
       end
-      n = n + 1
-      print(shown(e.raw) .. ": " .. (e.cmd ~= "" and e.cmd or e.label) .. " -> " .. new)
+      if new and new ~= e.cmd and confirm("REPLACE command on " .. shown(e.raw), e.cmd ~= "" and e.cmd or e.label, new) then
+        if e.base then
+          ops[#ops + 1] = { op = "U", key = e.raw }
+          ops[#ops + 1] = { op = "B", key = e.raw, cmd = new, flags = e.flags, from = "" }
+        else   -- a shortcut you moved or added: it holds its own copy of the command
+          for _, o in ipairs(ops) do if o.op == "B" and o.key == e.raw and o.cmd == e.cmd then o.cmd = new end end
+        end
+        n = n + 1
+      end
     end
   end
-  if n > 0 then save_ops(ops) else print("Caelestia shortcuts are already up to date.") end
+  if n > 0 then save_ops(ops) end
+  if asked == 0 then print("Caelestia shortcuts are already up to date.")
+  else print("\n" .. n .. " changed, " .. skipped .. " left as they are.") end
 
 elseif name == "init" or name == "gen" then
   save_ops(load_ops())
