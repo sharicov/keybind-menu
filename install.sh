@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # keybind-menu v2 installer. Run it from the downloaded or extracted folder:
-#   bash install.sh [--no-bind] [--no-caelestia] [--no-path] [--shell NAME]
+#   bash install.sh [--no-bind] [--no-caelestia] [--no-apps] [--no-path] [--shell NAME]
 # Works whether list.lua sits next to this script or inside a share/ folder.
 set -euo pipefail
 
@@ -16,6 +16,7 @@ default_key='SUPER + ALT + K'
 
 want_bind=1
 want_caelestia=1
+want_apps=1
 want_path=1
 shell_name=$(basename "${SHELL:-sh}")
 
@@ -26,6 +27,7 @@ usage() {
 Usage: bash install.sh [options]
   --no-bind       do not add the default SUPER + ALT + K shortcut
   --no-caelestia  do not update the commands of Caelestia's own shortcuts
+  --no-apps       do not offer the app shortcuts (trex, cosmic-files, flightdeck, blueman)
   --no-path       do not touch your shell's PATH
   --shell NAME    set up PATH for this shell (fish, zsh, bash, sh, ...)
                   default: your login shell ($SHELL)
@@ -37,6 +39,7 @@ while (($#)); do
     case $1 in
         --no-bind) want_bind=0 ;;
         --no-caelestia) want_caelestia=0 ;;
+        --no-apps) want_apps=0 ;;
         --no-path) want_path=0 ;;
         --shell)   shift; shell_name=${1:?--shell needs a name} ;;
         -h|--help) usage; exit 0 ;;
@@ -178,6 +181,89 @@ if ((want_bind)); then
         echo "Could not add $default_key: $out"
         echo "Pick another with: keybind-menu --add \"SUPER + SHIFT + F1\" \"$bin/keybind-menu\""
     fi
+fi
+
+# 6) optional app shortcuts. Each one is a question, packages are only installed if missing,
+#    and a key that already does something else is only replaced after a yes.
+ask_yn() {   # ask_yn QUESTION DEFAULT(y|n); no answer (no terminal) counts as no
+    local a hint='[y/N]'
+    [[ $2 == y ]] && hint='[Y/n]'
+    read -rp "$1 $hint " a || { echo; return 1; }
+    [[ ${a:-$2} =~ ^[Yy]([Ee][Ss])?$ ]]
+}
+need_pkgs() {   # need_pkgs PACKAGE... : offer to install the missing ones from the Arch repositories
+    local miss
+    if ! command -v pacman >/dev/null 2>&1; then
+        echo "  pacman not found; make sure these are installed: $*"; return 0
+    fi
+    miss=$(pacman -T "$@" || true)   # prints only the packages that are not installed
+    if [[ -z $miss ]]; then echo "  Packages already installed: $*"; return 0; fi
+    miss=${miss//$'\n'/ }
+    ask_yn "  Missing packages: $miss. Install them with pacman?" y || return 1
+    # shellcheck disable=SC2086
+    sudo pacman -S --needed $miss
+}
+trex_bin() {
+    if [[ -x $HOME/.venv/bin/trex ]]; then echo "$HOME/.venv/bin/trex"; else command -v trex 2>/dev/null; fi
+}
+need_trex() {
+    need_pkgs grim slurp wl-clipboard zbar tesseract tesseract-data-eng tesseract-data-heb tesseract-data-rus || return 1
+    if [[ -n $(trex_bin) ]]; then echo "  trex already installed: $(trex_bin)"; return 0; fi
+    ask_yn "  trex is not installed. Install trex-ocr from PyPI into ~/.venv?" y || return 1
+    [[ -x $HOME/.venv/bin/python ]] || python3 -m venv "$HOME/.venv" || return 1
+    "$HOME/.venv/bin/python" -m pip install trex-ocr || return 1
+    [[ -n $(trex_bin) ]]
+}
+need_cosmic() {
+    if command -v cosmic-files >/dev/null 2>&1; then echo "  cosmic-files already installed"; return 0; fi
+    need_pkgs cosmic-files
+}
+need_flightdeck() {
+    local helper=""
+    if command -v flightdeck >/dev/null 2>&1; then echo "  flightdeck already installed"; return 0; fi
+    for h in paru yay; do if command -v "$h" >/dev/null 2>&1; then helper=$h; break; fi; done
+    if [[ -z $helper ]]; then echo "  flightdeck is in the AUR (astra-flightdeck) and needs paru or yay, which I can't find."; return 1; fi
+    ask_yn "  flightdeck is not installed. Install astra-flightdeck from the AUR with $helper?" y || return 1
+    "$helper" -S --needed astra-flightdeck
+}
+need_blueman() {
+    if command -v blueman-manager >/dev/null 2>&1; then echo "  blueman already installed"; return 0; fi
+    need_pkgs blueman
+}
+lst() { KEYBIND_MENU_EXTRA="$user_cfg" lua "$share/list.lua" "$@"; }   # also sees shortcuts in hypr-user.lua
+app_shortcut() {   # app_shortcut KEY LISTED_KEY MATCH DESCRIPTION NEED_FUNCTION
+    local key=$1 short=$2 match=$3 desc=$4 need=$5 row now cmd out verb=add
+    echo
+    echo "$key: $desc"
+    row=$(lst list 2>/dev/null | awk -F'\t' -v k="$short" '$1 == k' | tail -n 1)
+    now=$(cut -f2 <<<"$row")
+    if [[ $row == *"$match"* ]]; then
+        echo "  Shortcut already set: $now"
+        "$need" || echo "  Packages not complete; the shortcut may not work."
+        return 0
+    fi
+    if [[ -n $row ]]; then
+        echo "  REPLACES what this key does now: $now"
+        ask_yn "  Replace it?" n || { echo "  Left as it is."; return 0; }
+        verb=set
+    else
+        ask_yn "  Add this shortcut?" y || { echo "  Skipped."; return 0; }
+    fi
+    "$need" || { echo "  Shortcut not changed, because its app is not installed."; return 0; }
+    case $match in
+        trex)            cmd="$(trex_bin) -l eng+heb+rus" ;;
+        special:blueman) cmd="hyprctl dispatch 'hl.dsp.window.move({ workspace = \"special:blueman\" })'" ;;
+        *)               cmd=$match ;;
+    esac
+    if out=$(lst "$verb" "$key" "$cmd" 2>&1); then echo "  $out"; else echo "  Not changed: $out"; fi
+}
+if ((want_apps)); then
+    app_shortcut "SUPER + A" super+a trex "trex, copy text from the screen (English, Hebrew, Russian)" need_trex
+    app_shortcut "SUPER + E" super+e cosmic-files "open the cosmic-files file manager" need_cosmic
+    app_shortcut "SUPER + I" super+i flightdeck "open FlightDeck, the Hyprland settings app" need_flightdeck
+    app_shortcut "SUPER + SHIFT + B" super+shift+b special:blueman "move the window to the blueman workspace" need_blueman
+    reload
+    echo
 fi
 
 echo "Done. Press $default_key, or run: keybind-menu"

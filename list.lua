@@ -375,6 +375,8 @@ local function effective(ops)
     local c = current_shell_cmd(e.cmd)
     local name = (c == SHELL_RESTART and NAME_RESTART) or (c == SHELL_KILL and NAME_KILL)
     if name then e.label = name .. (e.base and "" or "  [custom]") end
+    local ws = e.cmd:match('^hyprctl dispatch \'hl%.dsp%.window%.move%({ workspace = "([^"]+)" }%)\'$')
+    if ws then e.label = "Move window to workspace " .. ws .. "  [custom]" end
   end
   return entries
 end

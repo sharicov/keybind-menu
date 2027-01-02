@@ -40,6 +40,19 @@ The window needs `capture.py` plus `python-gobject` and `gtk3` (present on most 
 
 Shortcuts are shown and typed without spaces and in lower case (`super+shift+f1`, `ctrl+alt+t`), so you can also search the menu for `super+e`. In the Hyprland config the tool still writes the familiar `SUPER + SHIFT + F1` form.
 
+### Optional app shortcuts
+
+`install.sh` offers these one by one. It checks what is installed first and asks before installing anything or replacing a key that is already in use:
+
+| Shortcut | What it does | Needs |
+| --- | --- | --- |
+| `SUPER + A` | [trex](https://github.com/amebalabs/trex-linux): copy text from the screen (English, Hebrew, Russian) | `trex-ocr` (PyPI, in `~/.venv`), `grim slurp wl-clipboard zbar tesseract tesseract-data-eng tesseract-data-heb tesseract-data-rus` |
+| `SUPER + E` | Open cosmic-files (replaces Caelestia's file explorer shortcut) | `cosmic-files` |
+| `SUPER + I` | Open [FlightDeck](https://github.com/AstraSuite/FlightDeck) | `astra-flightdeck` (AUR, with paru or yay) |
+| `SUPER + SHIFT + B` | Move the window to the blueman workspace | `blueman` |
+
+Skip them all with `bash install.sh --no-apps`. To change the list, edit the `app_shortcut` lines at the end of `install.sh`.
+
 ### After a Caelestia update
 
 Caelestia's commands change between versions, sometimes before its own `keybinds.lua` catches up. `install.sh` offers to fix the affected shortcuts; after a later Caelestia update, run:
@@ -131,7 +144,7 @@ The installer:
 5. Updates the commands of Caelestia's own shortcuts (see above).
 6. Adds `SUPER + ALT + K` (through the same conflict check) and reloads Hyprland.
 
-Options: `--no-bind` (skip the default shortcut), `--no-caelestia` (leave Caelestia's own shortcuts alone), `--no-path`, `--shell NAME`. Re-running is safe.
+Options: `--no-bind` (skip the default shortcut), `--no-caelestia` (leave Caelestia's own shortcuts alone), `--no-apps` (don't offer the app shortcuts), `--no-path`, `--shell NAME`. Re-running is safe.
 
 ## Usage
 
